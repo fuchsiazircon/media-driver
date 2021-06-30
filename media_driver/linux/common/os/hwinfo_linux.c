@@ -32,6 +32,9 @@
 #include "linux_shadow_skuwa.h"
 #include "mos_solo_generic.h"
 
+#if defined(USE_MAGMA)
+#include "magma_fd.h"
+#endif
 
 typedef DeviceInfoFactory<struct GfxDeviceInfo> DeviceInfoFact;
 typedef DeviceInfoFactory<struct LinuxDeviceInit> DeviceInitFact;
@@ -56,7 +59,11 @@ static bool MediaGetParam(int fd, int32_t param, uint32_t *retValue)
 
     gp.param = param;
     gp.value = (int32_t *)retValue;
+#if defined(USE_MAGMA)
+    return query_magma_fd(fd, param, retValue);
+#else
     return drmIoctl(fd, DRM_IOCTL_I915_GETPARAM, &gp) == 0;
+#endif
 }
 
 /*****************************************************************************\

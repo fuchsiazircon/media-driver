@@ -27,7 +27,9 @@
 #ifndef MOS_AUXTABLE_MGR_H
 #define MOS_AUXTABLE_MGR_H
 
+#if !defined(USE_MAGMA)
 #include "xf86drm.h"
+#endif
 #include "drm.h"
 #include "i915_drm.h"
 #include "mos_bufmgr.h"

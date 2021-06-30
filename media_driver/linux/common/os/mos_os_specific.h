@@ -37,7 +37,9 @@
 #endif
 #include "i915_drm.h"
 #include "mos_bufmgr.h"
+#if !defined(USE_MAGMA)
 #include "xf86drm.h"
+#endif
 
 #include <vector>
 

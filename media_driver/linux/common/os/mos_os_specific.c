@@ -1453,7 +1453,7 @@ MOS_STATUS Linux_InitContext(
         }
     }
 
-#ifndef ANDROID
+#if !defined(ANDROID) && !defined(__Fuchsia__)
     {
         drm_i915_getparam_t gp;
         int32_t             ret   = -1;
@@ -1483,6 +1483,9 @@ MOS_STATUS Linux_InitContext(
         eStatus = CreateIPC(pContext);
         MOS_CHK_STATUS_SAFE(eStatus);
     }
+#else
+    //TODO(fxbug.dev/78281) - remove
+    fprintf(stderr, "%s:%d Linux_InitContext not implemented\n", __FILE__, __LINE__);
 #endif
 
     pContext->pTranscryptedKernels      = nullptr;
@@ -7902,6 +7905,7 @@ PMOS_RESOURCE Mos_Specific_GetMarkerResource(
 //!
 uint32_t Mos_Specific_GetTsFrequency(PMOS_INTERFACE osInterface)
 {
+#if defined(__linux__)
     int32_t freq = 0;
     drm_i915_getparam_t gp;
     MOS_ZeroMemory(&gp, sizeof(gp));
@@ -7917,6 +7921,10 @@ uint32_t Mos_Specific_GetTsFrequency(PMOS_INTERFACE osInterface)
         // fail to query it from KMD
         return 0;
     }
+#else
+    fprintf(stderr, "%s:%d Mos_Specific_GetTsFrequency not implemented\n", __FILE__, __LINE__);
+    return 0;
+#endif
 }
 
 //!

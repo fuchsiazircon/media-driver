@@ -18,9 +18,14 @@
 # ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 # OTHER DEALINGS IN THE SOFTWARE.
 
-media_include_subdirectory(i915)
-if(ENABLE_PRODUCTION_KMD)
-media_include_subdirectory(i915_production)
+if(${PLATFORM} STREQUAL "linux")
+    media_include_subdirectory(i915)
+    if(ENABLE_PRODUCTION_KMD)
+    media_include_subdirectory(i915_production)
+    endif()
+elseif(${PLATFORM} STREQUAL "Fuchsia")
+    media_include_subdirectory(magma)
+    media_include_subdirectory(i915/include)
 endif()
 
 set(TMP_SOURCES_
@@ -39,6 +44,13 @@ set(TMP_SOURCES_
     ${CMAKE_CURRENT_LIST_DIR}/memory_policy_manager_specific.cpp
     ${CMAKE_CURRENT_LIST_DIR}/mos_os_mock_adaptor_specific.cpp
 )
+
+if (USE_MAGMA)
+    set(TMP_SOURCES_
+        ${TMP_SOURCES_}
+        ${CMAKE_CURRENT_LIST_DIR}/magma_fd.cpp
+    )
+endif()
 
 set(TMP_HEADERS_
     ${CMAKE_CURRENT_LIST_DIR}/hwinfo_linux.h
