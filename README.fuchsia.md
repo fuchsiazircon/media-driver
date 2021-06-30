@@ -1,0 +1,33 @@
+# Intel media-driver on Fuchsia
+
+## Meta-data
+
+Name: media-driver
+URL: https://01.org/intel-media-for-linux
+License: MIT,X11
+License File: LICENSE.md
+Upstream Git: https://github.com/intel/media-driver
+Description: The Intel(R) Media Driver for VAAPI is a new VA-API (Video Acceleration API) user mode driver supporting hardware accelerated decoding, encoding, and video post processing for GEN based graphics hardware.
+
+## Build
+
+### Dependencies
+
+libva and gmmlib are needed to build the media-driver.  From Fuchsia root:
+
+mkdir -p third_party/intel
+git clone sso://fuchsia/third_party/github.com/intel/libva third_party/intel/libva
+git clone sso://fuchsia/third_party/github.com/intel/gmmlib third_party/intel/gmmlib
+git clone sso://fuchsia/third_party/github.com/intel/media-driver third_party/intel/media-driver
+
+### Command
+
+Add to fx set:
+
+--with //third_party/intel/media-driver/fuchsia:va-intel
+
+### Flags
+
+For debug logging:
+
+--args intel_media_driver_debug=true

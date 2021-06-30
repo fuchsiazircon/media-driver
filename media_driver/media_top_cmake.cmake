@@ -25,6 +25,8 @@ find_package(X11)
 
 bs_set_if_undefined(LIB_NAME iHD_drv_video)
 
+option (USE_MAGMA "Use magma backend" OFF)
+
 option (MEDIA_RUN_TEST_SUITE "run google test module after install" ON) 
 include(${MEDIA_DRIVER_CMAKE}/media_gen_flags.cmake)
 include(${MEDIA_DRIVER_CMAKE}/media_feature_flags.cmake)
@@ -51,6 +53,7 @@ message("-- media -- OUTPUT_NAME = ${OUTPUT_NAME}")
 message("-- media -- BUILD_TYPE/UFO_BUILD_TYPE/CMAKE_BUILD_TYPE = ${BUILD_TYPE}/${UFO_BUILD_TYPE}/${CMAKE_BUILD_TYPE}")
 message("-- media -- LIBVA_INSTALL_PATH = ${LIBVA_INSTALL_PATH}")
 message("-- media -- MEDIA_VERSION = ${MEDIA_VERSION}")
+message("-- media -- USE_MAGMA = ${USE_MAGMA}")
 if(X11_FOUND)
 message("-- media -- X11 Found")
 endif()
