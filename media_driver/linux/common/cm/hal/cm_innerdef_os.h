@@ -36,7 +36,9 @@
 #include "mos_os.h"
 #include "media_libva_common.h"
 #include <sys/types.h>
+#if defined(__linux__)
 #include <sys/syscall.h>
+#endif
 #include <unistd.h>
 
 //Require DRM VMAP patch,
@@ -94,6 +96,10 @@ inline void GetLocalTime(PSYSTEMTIME psystime)
 
 #endif
 
+#if defined(__Fuchsia__) // TODO(fxbug.dev/78281)
+#define CmGetCurProcessId() 0
+#define CmGetCurThreadId()  0
+#else
 #define CmGetCurProcessId() getpid()
 #define CmGetCurThreadId()  syscall(SYS_gettid)
-
+#endif

@@ -1123,7 +1123,7 @@ bool HalCm_IsWaSLMinL3Cache_Linux()
 MOS_STATUS HalCm_EnableTurboBoost_Linux(
     PCM_HAL_STATE             state)
 {
-#ifndef ANDROID
+#if !defined(ANDROID) && !defined(__Fuchsia__)
     struct drm_i915_gem_context_param ctxParam;
     int32_t retVal = 0;
 
@@ -1132,6 +1132,9 @@ MOS_STATUS HalCm_EnableTurboBoost_Linux(
     ctxParam.value = 1;
     retVal = drmIoctl( state->osInterface->pOsContext->fd,
                       DRM_IOCTL_I915_GEM_CONTEXT_SETPARAM, &ctxParam );
+#else
+    //TODO(fxbug.dev/78281) - remove
+    fprintf(stderr, "HalCm_EnableTurboBoost_Linux: not implemented\n");
 #endif
     //if drmIoctl fail, we will stay in normal mode.
     return MOS_STATUS_SUCCESS;

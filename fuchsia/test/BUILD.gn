@@ -1,0 +1,27 @@
+# Copyright 2021 The Fuchsia Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+#
+
+import("//build/components.gni")
+
+executable("va-test-bin") {
+  testonly = true
+  sources = [ "va-test.cc" ]
+  deps = [
+    "//src/graphics/lib/magma/src/libmagma",
+    "//src/lib/fxl/test:gtest_main",
+    "//third_party/googletest:gtest",
+    "//third_party/intel/media-driver/fuchsia:va-intel",
+    "//zircon/system/ulib/zx",
+  ]
+}
+
+fuchsia_test_component("va-test-component") {
+  deps = [ ":va-test-bin" ]
+  manifest = "meta/va-test.cmx"
+}
+
+fuchsia_test_package("va-test") {
+  test_components = [ ":va-test-component" ]
+}
