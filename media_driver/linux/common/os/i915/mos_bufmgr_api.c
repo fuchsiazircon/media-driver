@@ -39,7 +39,9 @@
 #include "libdrm_macros.h"
 #include "mos_bufmgr.h"
 #include "mos_bufmgr_priv.h"
+#if !defined(USE_MAGMA)
 #include "xf86drm.h"
+#endif
 
 /** @file mos_bufmgr_api.c
  *

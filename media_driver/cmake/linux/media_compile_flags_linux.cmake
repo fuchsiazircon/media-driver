@@ -82,7 +82,7 @@ if(${ARCH} STREQUAL "64")
     )
 endif()
 
-if(NOT ${PLATFORM} STREQUAL "android")
+if(NOT ${PLATFORM} STREQUAL "android" AND NOT ${PLATFORM} STREQUAL "Fuchsia")
     set(MEDIA_COMPILER_FLAGS_COMMON
         ${MEDIA_COMPILER_FLAGS_COMMON}
         -D__linux__
@@ -91,6 +91,26 @@ if(NOT ${PLATFORM} STREQUAL "android")
             -Wl,--no-as-needed
         )
     endif()
+
+if(USE_MAGMA)
+    set(MEDIA_COMPILER_FLAGS_COMMON
+        ${MEDIA_COMPILER_FLAGS_COMMON}
+        -DUSE_MAGMA=1
+    )
+    include_directories(
+        "$ENV{FUCHSIA_DIR}/src/graphics/lib/magma/include/magma_abi"
+        "$ENV{FUCHSIA_DIR}/src/graphics/drivers/msd-intel-gen/include"
+    )
+    link_libraries(
+        "$ENV{FUCHSIA_SHARED_OUT_DIR}/obj/src/graphics/lib/magma/src/libmagma/libmagma_complete.a"
+    )
+endif()
+
+if(${PLATFORM} STREQUAL "Fuchsia")
+    link_libraries(
+        "zircon"
+    )
+endif()
 
 set(MEDIA_COMPILER_CXX_FLAGS_COMMON
     # for cpp
@@ -106,7 +126,14 @@ set(MEDIA_COMPILER_CXX_FLAGS_COMMON
     -fcheck-new
 )
 
-if(NOT ${PLATFORM} STREQUAL "android")
+if (${PLATFORM} STREQUAL "Fuchsia")
+    set(MEDIA_COMPILER_CXX_FLAGS_COMMON
+        ${MEDIA_COMPILER_CXX_FLAGS_COMMON}
+        -fexperimental-relative-c++-abi-vtables
+    )
+endif()
+
+if(NOT ${PLATFORM} STREQUAL "android" AND NOT ${PLATFORM} STREQUAL "Fuchsia")
     set(MEDIA_COMPILER_CXX_FLAGS_COMMON
         ${MEDIA_COMPILER_CXX_FLAGS_COMMON}
         -std=c++1y
@@ -186,7 +213,7 @@ endif()
 
 include(${MEDIA_EXT_CMAKE}/ext/linux/media_compile_flags_linux_ext.cmake OPTIONAL)
 
-if(${PLATFORM} STREQUAL "linux")
+if(${PLATFORM} STREQUAL "linux" OR ${PLATFORM} STREQUAL "Fuchsia")
     #set predefined compiler flags set
     add_compile_options("${MEDIA_COMPILER_FLAGS_COMMON}")
     add_compile_options("$<$<CONFIG:Debug>:${MEDIA_COMPILER_FLAGS_DEBUG}>")

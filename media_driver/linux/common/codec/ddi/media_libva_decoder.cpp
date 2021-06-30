@@ -47,11 +47,14 @@
 #include <X11/Xutil.h>
 #endif
 
+#if defined(__linux__)
 #include <linux/fb.h>
+#endif
 
 typedef MediaDdiFactory<DdiMediaDecode, DDI_DECODE_CONFIG_ATTR> DdiDecodeFactory;
 static int32_t DdiDecode_GetDisplayInfo(VADriverContextP ctx)
 {
+#if defined(__linux__)
     PDDI_MEDIA_CONTEXT mediaDrvCtx        = DdiMedia_GetMediaContext(ctx);
     int32_t fd                            = -1;
     struct fb_var_screeninfo              vsinfo;
@@ -84,6 +87,11 @@ static int32_t DdiDecode_GetDisplayInfo(VADriverContextP ctx)
     DDI_NORMALMESSAGE("DDI:mediaDrvCtx->uiDisplayHeight =%d",mediaDrvCtx->uiDisplayHeight);
 
     return 0;
+#else
+    // TODO(fxbug.dev/78281) remove
+    fprintf(stderr, "DdiDecode_GetDisplayInfo not implemented\n");
+    return -1;
+#endif
 }
 
 VAStatus DdiDecode_CreateBuffer(
