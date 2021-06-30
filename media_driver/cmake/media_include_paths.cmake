@@ -30,7 +30,7 @@ include_directories(${BS_DIR_SKUWA})
 include_directories(${BS_DIR_GMMLIB}/inc)
 include_directories(${BS_DIR_SOURCE}/huc/inc)
 
-if(${PLATFORM} STREQUAL "linux")
+if(${PLATFORM} STREQUAL "linux" OR ${PLATFORM} STREQUAL "Fuchsia")
     include(${MEDIA_DRIVER_CMAKE}/linux/media_include_paths_linux.cmake)
 else()
     include(${MEDIA_EXT_CMAKE}/ext/media_include_paths_ext.cmake OPTIONAL)
