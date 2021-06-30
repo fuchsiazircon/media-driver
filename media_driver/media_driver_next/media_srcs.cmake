@@ -20,7 +20,7 @@
 
 media_include_subdirectory(agnostic)
 
-if(${PLATFORM} STREQUAL "linux")
+if(${PLATFORM} STREQUAL "linux" OR ${PLATFORM} STREQUAL "Fuchsia")
    media_include_subdirectory(linux)
 else()
 endif()

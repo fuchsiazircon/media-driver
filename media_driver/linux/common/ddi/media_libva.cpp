@@ -36,7 +36,11 @@
 #include <X11/Xutil.h>
 #endif
 
+#if defined(USE_MAGMA)
+#include "magma_fd.h"
+#else
 #include <linux/fb.h>
+#endif
 
 #include "media_libva.h"
 
@@ -1568,6 +1572,9 @@ VAStatus DdiMedia__Initialize (
 
     DDI_CHK_NULL(ctx,          "nullptr ctx",       VA_STATUS_ERROR_INVALID_CONTEXT);
 
+#if defined(USE_MAGMA)
+    int32_t devicefd = get_magma_fd_for_device(ctx->magma_device);
+#else
     struct drm_state *pDRMState = (struct drm_state *)ctx->drm_state;
     DDI_CHK_NULL(pDRMState,    "nullptr pDRMState", VA_STATUS_ERROR_INVALID_CONTEXT);
 
@@ -1582,6 +1589,7 @@ VAStatus DdiMedia__Initialize (
         }
     }
     int32_t devicefd = pDRMState->fd;
+#endif
 
     if(major_version)
     {
