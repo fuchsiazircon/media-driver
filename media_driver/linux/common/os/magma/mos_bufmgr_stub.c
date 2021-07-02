@@ -39,11 +39,6 @@ int mos_gem_bo_wait(struct mos_linux_bo *bo, int64_t timeout_ns)
     return 0;
 }
 
-void mos_gem_bo_clear_relocs(struct mos_linux_bo *bo, int start)
-{
-    LOG_VERBOSE("mos_gem_bo_clear_relocs unimplemented");
-}
-
 void mos_bufmgr_gem_enable_reuse(struct mos_bufmgr *bufmgr)
 {
     LOG_VERBOSE("mos_bufmgr_gem_enable_reuse unimplemented");
@@ -177,19 +172,6 @@ void mos_gem_vm_destroy(struct mos_bufmgr *bufmgr, struct drm_i915_gem_vm_contro
 int mos_gem_bo_unmap_wc(struct mos_linux_bo *bo)
 {
     LOG_VERBOSE("mos_gem_bo_unmap_wc unimplemented");
-    return 0;
-}
-
-bool mos_gem_bo_is_softpin(struct mos_linux_bo *bo)
-{
-    LOG_VERBOSE("mos_gem_bo_is_softpin unimplemented");
-    return false;
-}
-
-int mos_gem_bo_context_exec2(struct mos_linux_bo *bo, int used, struct mos_linux_context *ctx,
-                           drm_clip_rect_t *cliprects, int num_cliprects, int DR4,
-                           unsigned int flags, int *fence) {
-    LOG_VERBOSE("mos_gem_bo_context_exec2 unimplemented");
     return 0;
 }
 
