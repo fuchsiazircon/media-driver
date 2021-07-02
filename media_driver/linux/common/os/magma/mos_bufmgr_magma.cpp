@@ -27,10 +27,15 @@
 
 #include "mos_bufmgr.h"
 #include "mos_bufmgr_priv.h"
+#include "simple_allocator.h"
 #include <magma.h>
+#include <magma_intel_gen_defs.h>
 #include <magma_fd.h>
 #include <assert.h>
 #include <stdio.h>
+#include <unistd.h>
+#include <mutex>
+#include <vector>
 
 #define LOG_VERBOSE(msg, ...) do { \
     if (true) \
@@ -38,6 +43,7 @@
         fflush(stderr); \
 } while (0)
 
+static inline uint64_t page_size() { return sysconf(_SC_PAGESIZE); }
 
 class MagmaBo;
 
@@ -50,11 +56,23 @@ public:
 
     uint32_t device_id() const { return device_id_; }
 
+    bool Alloc(size_t size, uint8_t align_pow2, uint64_t* addr_out) {
+        std::lock_guard<std::mutex> lock(allocator_mutex_);
+        return allocator_->Alloc(size, align_pow2, addr_out);
+    }
+
+    bool Free(uint64_t addr) {
+        std::lock_guard<std::mutex> lock(allocator_mutex_);
+        return allocator_->Free(addr);
+    }
+
     MagmaBo* CreateBo(const char *name, unsigned long size);
 
 private:
     magma_connection_t connection_ {};
     uint32_t device_id_;
+    std::mutex allocator_mutex_;
+    std::unique_ptr<SimpleAllocator> allocator_ __attribute__((__guarded_by__(allocator_mutex_)));
 };
 
 
@@ -80,15 +98,32 @@ public:
 
     MagmaBufMgr* magma_bufmgr() const { return static_cast<MagmaBufMgr*>(bufmgr); }
 
+    uint64_t id() { return id_; }
+
     magma_buffer_t buffer() const { return buffer_; }
+
+    bool is_mapped_gpu() { return is_mapped_gpu_; }
+
+    std::vector<magma_exec_resource>& exec_resources() { return exec_resources_; }
+
+    bool MapGpu();
+
+    void AddExecResource(MagmaBo* bo);
+
+    void clear_exec_resources() { exec_resources_.clear(); }
 
 private:
     std::atomic_int ref_count_{};
     magma_buffer_t buffer_ {};
+    uint64_t id_ {};
+    bool is_mapped_gpu_= false;
+    std::vector<magma_exec_resource> exec_resources_;
 };
 
 
-MagmaBo::MagmaBo(magma_buffer_t buffer, uint64_t size, MagmaBufMgr* bufmgr) : buffer_(buffer) {
+MagmaBo::MagmaBo(magma_buffer_t buffer, uint64_t size, MagmaBufMgr* bufmgr) :
+    buffer_(buffer), id_(magma_get_buffer_id(buffer)) {
+
     mos_linux_bo::size = size;
     assert(mos_linux_bo::size == size);
     mos_linux_bo::align = 0;
@@ -104,6 +139,53 @@ MagmaBo::MagmaBo(magma_buffer_t buffer, uint64_t size, MagmaBufMgr* bufmgr) : bu
 
 MagmaBo::~MagmaBo() {
     magma_release_buffer(magma_bufmgr()->connection(), buffer());
+
+    if (is_mapped_gpu_) {
+        magma_bufmgr()->Free(offset64);
+    }
+}
+
+void MagmaBo::AddExecResource(MagmaBo* bo) {
+    if (exec_resources_.empty()) {
+        // Add this as the first resource.
+        exec_resources_.push_back({
+            .buffer_id = id(),
+            .offset = 0,
+            .length = size,
+        });
+    }
+    exec_resources_.push_back({ .buffer_id = bo->id(),
+        .offset = 0,
+        .length = bo->size}
+    );
+}
+
+bool MagmaBo::MapGpu() {
+    if (is_mapped_gpu_)
+        return true;
+
+    if (!magma_bufmgr()->Alloc(size, __builtin_ctz(PAGE_SIZE_64K), &offset64)) {
+        LOG_VERBOSE("Alloc failed: size %lu", size);
+        return false;
+    }
+
+    uint64_t page_count = size / page_size();
+    constexpr uint64_t kFlags = MAGMA_GPU_MAP_FLAG_READ | MAGMA_GPU_MAP_FLAG_EXECUTE |
+        MAGMA_GPU_MAP_FLAG_WRITE;
+
+    LOG_VERBOSE("MapGpu buffer %lu addr 0x%lx", id(), offset64);
+
+    magma_status_t status = magma_map_buffer_gpu(magma_bufmgr()->connection(),
+        buffer(), 0 /*page_offset*/, page_count, offset64, kFlags);
+
+    if (status != MAGMA_STATUS_OK) {
+        LOG_VERBOSE("magma_map_buffer_gpu failed: %d", status);
+        return false;
+    }
+
+    is_mapped_gpu_ = true;
+
+    return true;
 }
 
 static void bufmgr_destroy(struct mos_bufmgr* mos_bufmgr)
@@ -132,7 +214,7 @@ static struct mos_linux_bo *bufmgr_bo_alloc(struct mos_bufmgr *mos_bufmgr,
     MagmaBo* bo = static_cast<MagmaBufMgr*>(mos_bufmgr)->CreateBo(name, size);
 
     if (bo)
-        LOG_VERBOSE("bo_alloc '%s' size %lu buffer %lu", name, size, magma_get_buffer_id(bo->buffer()));
+        LOG_VERBOSE("bo_alloc '%s' size %lu buffer %lu", name, size, bo->id());
 
     return bo;
 }
@@ -183,7 +265,7 @@ static struct mos_linux_bo *bufmgr_bo_alloc_tiled(struct mos_bufmgr *bufmgr, con
 
     if (bo)
         LOG_VERBOSE("bo_alloc_tiled '%s' x %d y %d cpp %d tiling %u size %lu buffer %lu",
-            name, x, y, cpp, tiling, size, magma_get_buffer_id(bo->buffer()));
+            name, x, y, cpp, tiling, size, bo->id());
 
     return bo;
 }
@@ -191,14 +273,14 @@ static struct mos_linux_bo *bufmgr_bo_alloc_tiled(struct mos_bufmgr *bufmgr, con
 static void bufmgr_bo_reference(struct mos_linux_bo *mos_linux_bo)
 {
     auto bo = static_cast<MagmaBo*>(mos_linux_bo);
-    LOG_VERBOSE("bo_reference %lu\n", magma_get_buffer_id(bo->buffer()));
+    LOG_VERBOSE("bo_reference %lu\n", bo->id());
     bo->AddRef();
 }
 
 static void bufmgr_bo_unreference(struct mos_linux_bo *mos_linux_bo)
 {
     auto bo = static_cast<MagmaBo*>(mos_linux_bo);
-    LOG_VERBOSE("bo_unreference %lu", magma_get_buffer_id(bo->buffer()));
+    LOG_VERBOSE("bo_unreference %lu", bo->id());
     bo->RemoveRef();
 }
 
@@ -231,7 +313,7 @@ static int bufmgr_bo_map(struct mos_linux_bo *mos_linux_bo, int write_enable)
 
     bo->virt = reinterpret_cast<void*>(zx_vaddr);
 
-    LOG_VERBOSE("mapped buffer %lu address %p", magma_get_buffer_id(bo->buffer()), bo->virt);
+    LOG_VERBOSE("mapped buffer %lu address %p", bo->id(), bo->virt);
     return 0;
 }
 
@@ -247,7 +329,7 @@ static int bufmgr_bo_unmap(struct mos_linux_bo *mos_linux_bo)
 
     bo->virt = nullptr;
 
-    LOG_VERBOSE("unmapped buffer %lu", magma_get_buffer_id(bo->buffer()));
+    LOG_VERBOSE("unmapped buffer %lu", bo->id());
     return 0;
 }
 
@@ -264,9 +346,29 @@ static int bufmgr_bo_subdata(struct mos_linux_bo *mos_linux_bo, unsigned long of
         return -1;
     }
 
-    LOG_VERBOSE("bo_subdata %lu offset %lu size %lu", magma_get_buffer_id(bo->buffer()), offset, size);
+    LOG_VERBOSE("bo_subdata %lu offset %lu size %lu", bo->id(), offset, size);
 
     memcpy(reinterpret_cast<uint8_t*>(bo->virt) + offset, data, size);
+
+    return 0;
+}
+
+static int bufmgr_bo_set_softpin(struct mos_linux_bo *bo)
+{
+    // Never called because buffers mapped at creation.
+    assert(false);
+    return 0;
+}
+
+static int bufmgr_bo_add_softpin_target(struct mos_linux_bo *bo_base, struct mos_linux_bo *target_bo_base, bool /*write_flag*/)
+{
+    auto bo = static_cast<MagmaBo*>(bo_base);
+
+    auto target_bo = static_cast<MagmaBo*>(target_bo_base);
+
+    bo->AddExecResource(target_bo);
+
+    LOG_VERBOSE("bo_add_softpin_target bo %lu target_bo %lu", bo->id(), target_bo->id());
 
     return 0;
 }
@@ -340,11 +442,17 @@ MagmaBufMgr::MagmaBufMgr(magma_connection_t connection, uint32_t device_id) :
     mos_bufmgr::bo_is_reusable = bufmgr_bo_is_reusable;
     mos_bufmgr::get_pipe_from_crtc_id = bufmgr_get_pipe_from_crtc_id;
     mos_bufmgr::bo_references = bufmgr_bo_references;
+    mos_bufmgr::bo_set_softpin = bufmgr_bo_set_softpin;
+    mos_bufmgr::bo_add_softpin_target = bufmgr_bo_add_softpin_target;
+
 #if DEBUG
     mos_bufmgr::debug = 1;
 #else
     mos_bufmgr::debug = 0;
 #endif
+
+    constexpr uint64_t kSize = MEMZONE_TOTAL - MEMZONE_SYS_START;
+    allocator_ = SimpleAllocator::Create(MEMZONE_SYS_START, kSize);
 }
 
 MagmaBufMgr::~MagmaBufMgr() {
@@ -365,7 +473,14 @@ MagmaBo* MagmaBufMgr::CreateBo(const char *name, unsigned long size)
 
     magma_buffer_set_name(connection(), buffer, name);
 
-    return new MagmaBo(buffer, size_actual, this);
+    auto bo = new MagmaBo(buffer, size_actual, this);
+
+    if (!bo->MapGpu()) {
+        bo->RemoveRef();
+        return nullptr;
+    }
+
+    return bo;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -440,4 +555,55 @@ int mos_bufmgr_gem_get_devid(struct mos_bufmgr *mos_bufmgr)
     LOG_VERBOSE("mos_bufmgr_gem_get_devid returning 0x%x", bufmgr->device_id());
 
     return bufmgr->device_id();
+}
+
+bool mos_gem_bo_is_softpin(struct mos_linux_bo *bo)
+{
+    assert(static_cast<MagmaBo*>(bo)->is_mapped_gpu());
+    return true;
+}
+
+int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct mos_linux_context *ctx,
+                           drm_clip_rect_t *cliprects, int num_cliprects, int DR4,
+                           unsigned int flags, int *fence) {
+    constexpr uint32_t kExpectedFlags = I915_EXEC_BSD|I915_EXEC_BSD_RING1;
+
+    auto bo = static_cast<MagmaBo*>(mos_linux_bo);
+
+    LOG_VERBOSE("mos_gem_bo_context_exec2 bo %lu used %d context_id %u num_cliprects %d DR4 %d flags 0x%x kExpectedFlags 0x%x",
+        bo->id(), used, ctx->ctx_id, num_cliprects, DR4, flags, kExpectedFlags);
+
+    assert((flags & ~kExpectedFlags) == 0); // only these flags
+
+    // TODO(fxbug.78281)
+    uint64_t* semaphore_ids = nullptr;
+
+    auto& resources = bo->exec_resources();
+
+    magma_command_buffer command_buffer = {
+        .resource_count = resources.size(),
+        .batch_buffer_resource_index = 0,
+        .batch_start_offset = 0,
+        .wait_semaphore_count = 0,
+        .signal_semaphore_count = 0,
+        .flags = kMagmaIntelGenCommandBufferForVideo,
+    };
+
+    magma_status_t status = magma_execute_command_buffer_with_resources2(bo->magma_bufmgr()->connection(),
+        ctx->ctx_id,
+        &command_buffer,
+        resources.data(),
+        semaphore_ids);
+
+    if (status != MAGMA_STATUS_OK) {
+        LOG_VERBOSE("magma_execute_command_buffer_with_resources failed: %d", status);
+        return -1;
+    }
+
+    return 0;
+}
+
+void mos_gem_bo_clear_relocs(struct mos_linux_bo *bo, int start)
+{
+    static_cast<MagmaBo*>(bo)->clear_exec_resources();
 }
