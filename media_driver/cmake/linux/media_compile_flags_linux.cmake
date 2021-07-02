@@ -96,6 +96,8 @@ if(USE_MAGMA)
     set(MEDIA_COMPILER_FLAGS_COMMON
         ${MEDIA_COMPILER_FLAGS_COMMON}
         -DUSE_MAGMA=1
+        -Wthread-safety
+        -D_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS=1
     )
     include_directories(
         "$ENV{FUCHSIA_DIR}/src/graphics/lib/magma/include/magma_abi"
