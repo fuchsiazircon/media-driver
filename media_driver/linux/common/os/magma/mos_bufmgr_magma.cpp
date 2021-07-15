@@ -598,3 +598,18 @@ void mos_gem_bo_clear_relocs(struct mos_linux_bo *bo, int start)
 {
     static_cast<MagmaBo*>(bo)->clear_exec_resources();
 }
+
+int mos_bo_gem_export_to_prime(struct mos_linux_bo *mos_linux_bo, int *prime_fd)
+{
+    auto bo = static_cast<MagmaBo*>(mos_linux_bo);
+
+    magma_handle_t handle;
+    magma_status_t status = magma_export(bo->magma_bufmgr()->connection(), bo->buffer(), &handle);
+    if (status != MAGMA_STATUS_OK) {
+        LOG_VERBOSE("magma_export failed: %d", status);
+        return -1;
+    }
+
+    *prime_fd = handle;
+    return 0;
+}
