@@ -44,13 +44,6 @@ void mos_bufmgr_gem_enable_reuse(struct mos_bufmgr *bufmgr)
     LOG_VERBOSE("mos_bufmgr_gem_enable_reuse unimplemented");
 }
 
-
-int mos_bo_gem_export_to_prime(struct mos_linux_bo *bo, int *prime_fd)
-{
-    LOG_VERBOSE("mos_bo_gem_export_to_prime unimplemented");
-    return 0;
-}
-
 struct mos_linux_bo * mos_bo_gem_create_from_name(struct mos_bufmgr *bufmgr,
                   const char *name,
                   unsigned int handle)
