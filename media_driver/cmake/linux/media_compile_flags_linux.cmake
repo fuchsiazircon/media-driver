@@ -109,7 +109,12 @@ if(USE_MAGMA)
 endif()
 
 if(${PLATFORM} STREQUAL "Fuchsia")
+    include_directories(
+        "$ENV{FUCHSIA_DIR}/zircon/system/ulib/syslog/include"
+        "$ENV{FUCHSIA_DIR}/sdk/lib/fdio/include"
+    )
     link_libraries(
+        "$ENV{FUCHSIA_SHARED_OUT_DIR}/libfdio.so"
         "zircon"
     )
 endif()
