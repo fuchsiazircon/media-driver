@@ -26,6 +26,7 @@
 #include "mos_bufmgr_priv.h"
 #include <assert.h>
 #include <stdio.h>
+#include <unistd.h>
 
 #define LOG_VERBOSE(msg, ...) do { \
     if (true) \
@@ -36,6 +37,7 @@
 int mos_gem_bo_wait(struct mos_linux_bo *bo, int64_t timeout_ns)
 {
     LOG_VERBOSE("mos_gem_bo_wait unimplemented");
+    sleep(1);
     return 0;
 }
 
