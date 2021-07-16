@@ -42,6 +42,10 @@
 #include <signal.h>
 #endif // ANDROID
 
+#ifdef __Fuchsia__
+#include <lib/syslog/global.h>
+#endif
+
 extern int32_t MOS_ShouldPrintMessage(
     MOS_MESSAGE_LEVEL level,
     MOS_COMPONENT_ID  compID,
@@ -126,6 +130,16 @@ MOS_STATUS MOS_LogFileNamePrefix(char *fileNamePrefix, MOS_CONTEXT_HANDLE mosCtx
 
     return eStatus;
 }
+
+#ifdef __Fuchsia__
+static fx_log_severity_t level_to_fuchsia(MOS_MESSAGE_LEVEL level) {
+  switch (level) {
+    case MOS_MESSAGE_LVL_CRITICAL: return FX_LOG_ERROR;
+    case MOS_MESSAGE_LVL_NORMAL: return FX_LOG_WARNING;
+    default: return FX_LOG_INFO;
+  }
+}
+#endif
 
 //!
 //! \brief    Prints debug messages when enabled
@@ -223,7 +237,12 @@ void MOS_Message(
     // Dump message to debugger if print to output window enabled
     if (MosUtilDebug::m_mosMsgParams.bUseOutputDebugString)
     {
+#ifdef __Fuchsia__
+        _FX_LOGVF(level_to_fuchsia(level), "intel-media-driver", functionName, lineNum,
+            MosUtilDebug::m_mosMsgParams.g_MosMsgBuffer, var_args);
+#else
         printf("%s\n", MosUtilDebug::m_mosMsgParams.g_MosMsgBuffer);
+#endif
     }
 
     // Write to log file if HLT enabled. File already open to add preface information
@@ -240,6 +259,7 @@ void MOS_Message(
             printf("ERROR: m_mosMsgParams.pLogFile is NULL!\n");
         }
     }
+
     MosUtilities::MosUnlockMutex(&MosUtilDebugSpecific::m_mosMsgMutex);
 
     va_end(var_args);
