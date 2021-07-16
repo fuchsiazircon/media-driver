@@ -30,6 +30,11 @@
 #if MOS_MESSAGES_ENABLED
 #include "mos_utilities_next.h"
 
+#if defined(__Fuchsia__)
+#include "os_fuchsia.h"
+#include <magma.h>
+#endif
+
 extern const MOS_USER_FEATURE_VALUE_ID pcComponentUserFeatureKeys[MOS_COMPONENT_COUNT][3];
 extern const uint8_t                   subComponentCount[MOS_COMPONENT_COUNT];
 
@@ -53,6 +58,23 @@ const uint8_t* const MosUtilDebug::m_subComponentCount     = subComponentCount;
 
 MOS_MESSAGE_PARAMS MosUtilDebug::m_mosMsgParams            = {};
 MOS_MESSAGE_PARAMS MosUtilDebug::m_mosMsgParamsDdiDump     = {};
+
+#if defined(__Fuchsia__)
+static void initialize_fuchsia_logging()
+{
+   zx_handle_t channel;
+   if (!fuchsia_open("/svc/fuchsia.logger.LogSink", &channel)) {
+      fprintf(stderr, "Connecting to log sink failed");
+      return;
+   }
+
+   magma_status_t status = magma_initialize_logging(channel);
+   if (status != MAGMA_STATUS_OK) {
+      fprintf(stderr, "magma_initialize_logging failed: %d", status);
+      return;
+   }
+}
+#endif
 
 void MosUtilDebug::MosSetSubCompMessageLevel(MOS_COMPONENT_ID compID, uint8_t subCompID, MOS_MESSAGE_LEVEL msgLevel)
 {
@@ -424,6 +446,10 @@ void MosUtilDebug::MosMessageInit(MOS_CONTEXT_HANDLE mosCtx)
         MosUtilities::m_mosMemAllocFakeCounter = 0;
         MosUtilities::m_mosMemAllocCounterGfx  = 0;
         MOS_OS_VERBOSEMESSAGE("MemNinja leak detection begin");
+
+#if defined(__Fuchsia__)
+        initialize_fuchsia_logging();
+#endif
     }
 
     // uiCounter's thread safety depends on global_lock in VPG_Initialize
