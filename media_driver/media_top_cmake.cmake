@@ -153,3 +153,7 @@ if(MEDIA_RUN_TEST_SUITE AND ENABLE_KERNELS AND ENABLE_NONFREE_KERNELS)
     add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/linux/ult)
     include(${MEDIA_EXT}/media_driver_next/ult/ult_top_cmake.cmake OPTIONAL)
 endif()
+
+if(${PLATFORM} STREQUAL "Fuchsia")
+    target_link_options(${LIB_NAME} PUBLIC -static-libstdc++)
+endif()
