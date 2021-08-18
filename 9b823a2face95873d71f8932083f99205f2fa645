@@ -1,0 +1,61 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "727a570f_57633976",
+        "filename": "README.fuchsia.md",
+        "patchSetId": 5
+      },
+      "lineNbr": 19,
+      "author": {
+        "id": 18051
+      },
+      "writtenOn": "2021-08-18T21:17:25Z",
+      "side": 1,
+      "message": "Can you replace these with public https URLs?",
+      "range": {
+        "startLine": 19,
+        "startChar": 10,
+        "endLine": 19,
+        "endChar": 23
+      },
+      "revId": "9b823a2face95873d71f8932083f99205f2fa645",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "f8a98d6d_47cf2e8b",
+        "filename": "fuchsia/BUILD.gn",
+        "patchSetId": 5
+      },
+      "lineNbr": 57,
+      "author": {
+        "id": 18051
+      },
+      "writtenOn": "2021-08-18T21:17:25Z",
+      "side": 1,
+      "message": "Put this action in \"if (current_toolchain \u003d\u003d shlib_toolchain)\" or \"if (current_toolchain \u003d\u003d default_toolchain)\" to ensure it won\u0027t accidentally by invoked multiple times in separate toolchains.",
+      "revId": "9b823a2face95873d71f8932083f99205f2fa645",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "a3763ea4_85df6ec0",
+        "filename": "media_driver/linux/common/os/magma_fd.cpp",
+        "patchSetId": 5
+      },
+      "lineNbr": 52,
+      "author": {
+        "id": 18051
+      },
+      "writtenOn": "2021-08-18T21:17:25Z",
+      "side": 1,
+      "message": "initialize next_fd to 1 and skip this code?",
+      "revId": "9b823a2face95873d71f8932083f99205f2fa645",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    }
+  ]
+}
