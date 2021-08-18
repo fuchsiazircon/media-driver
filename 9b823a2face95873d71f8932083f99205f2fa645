@@ -24,6 +24,30 @@
       "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "c6fe8f34_112b8d77",
+        "filename": "README.fuchsia.md",
+        "patchSetId": 5
+      },
+      "lineNbr": 19,
+      "author": {
+        "id": 5011
+      },
+      "writtenOn": "2021-08-18T21:50:26Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "727a570f_57633976",
+      "range": {
+        "startLine": 19,
+        "startChar": 10,
+        "endLine": 19,
+        "endChar": 23
+      },
+      "revId": "9b823a2face95873d71f8932083f99205f2fa645",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "f8a98d6d_47cf2e8b",
@@ -41,6 +65,24 @@
       "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "8e42dbc0_da0700ba",
+        "filename": "fuchsia/BUILD.gn",
+        "patchSetId": 5
+      },
+      "lineNbr": 57,
+      "author": {
+        "id": 5011
+      },
+      "writtenOn": "2021-08-18T21:50:26Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "f8a98d6d_47cf2e8b",
+      "revId": "9b823a2face95873d71f8932083f99205f2fa645",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "a3763ea4_85df6ec0",
@@ -54,6 +96,24 @@
       "writtenOn": "2021-08-18T21:17:25Z",
       "side": 1,
       "message": "initialize next_fd to 1 and skip this code?",
+      "revId": "9b823a2face95873d71f8932083f99205f2fa645",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "cd442a53_2d4286a8",
+        "filename": "media_driver/linux/common/os/magma_fd.cpp",
+        "patchSetId": 5
+      },
+      "lineNbr": 52,
+      "author": {
+        "id": 5011
+      },
+      "writtenOn": "2021-08-18T21:50:26Z",
+      "side": 1,
+      "message": "If removed then we can return a negative fd if next_fd overflows?",
+      "parentUuid": "a3763ea4_85df6ec0",
       "revId": "9b823a2face95873d71f8932083f99205f2fa645",
       "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
     }
