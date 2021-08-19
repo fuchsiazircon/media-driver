@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "218773ba_2cc142f3",
+        "filename": "media_driver/linux/common/os/magma/mos_bufmgr_magma.cpp",
+        "patchSetId": 6
+      },
+      "lineNbr": 209,
+      "author": {
+        "id": 18051
+      },
+      "writtenOn": "2021-08-19T17:39:17Z",
+      "side": 1,
+      "message": "assert(!bo-\u003evirt) here?",
+      "revId": "0c136bc57f03c333b152a6328dd698cbd84ffd48",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "b0cdb778_73a7e9fa",
+        "filename": "media_driver/linux/common/os/magma/mos_bufmgr_magma.cpp",
+        "patchSetId": 6
+      },
+      "lineNbr": 246,
+      "author": {
+        "id": 18051
+      },
+      "writtenOn": "2021-08-19T17:39:17Z",
+      "side": 1,
+      "message": "bo-\u003evirt \u003d nullptr;",
+      "revId": "0c136bc57f03c333b152a6328dd698cbd84ffd48",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    }
+  ]
+}
