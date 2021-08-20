@@ -82,16 +82,16 @@ ninja -C $OUT_DIR/media-driver install
 #
 $CLANG_DIR/bin/llvm-strip $OUT_DIR/install/lib/libva.so.2
 ls -l $OUT_DIR/install/lib/libva.so.2
-$CLANG_DIR/bin/llvm-readelf -needed-libs $OUT_DIR/install/lib/libva.so.2
+$CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/lib/libva.so.2
 
 $CLANG_DIR/bin/llvm-strip $OUT_DIR/install/lib/libva-magma.so.2
 ls -l $OUT_DIR/install/lib/libva-magma.so.2
-$CLANG_DIR/bin/llvm-readelf -needed-libs $OUT_DIR/install/lib/libva-magma.so.2
+$CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/lib/libva-magma.so.2
 
 $CLANG_DIR/bin/llvm-strip $OUT_DIR/install/lib/libigdgmm.so.11
 ls -l $OUT_DIR/install/lib/libigdgmm.so.11
-$CLANG_DIR/bin/llvm-readelf -needed-libs $OUT_DIR/install/lib/libigdgmm.so.11
+$CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/lib/libigdgmm.so.11
 
 $CLANG_DIR/bin/llvm-strip $OUT_DIR/install/./iHD_drv_video.so
 ls -l $OUT_DIR/install/./iHD_drv_video.so
-$CLANG_DIR/bin/llvm-readelf -needed-libs $OUT_DIR/install/./iHD_drv_video.so
+$CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/./iHD_drv_video.so
