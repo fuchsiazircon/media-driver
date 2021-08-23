@@ -85,7 +85,7 @@ if (current_toolchain == default_toolchain) {
 
     deps = [
       "//sdk:zircon_sysroot_export",
-      "//src/graphics/lib/magma/src/libmagma:libmagma_complete",
+      "//src/graphics/lib/magma/src/libmagma:libmagma_complete($shlib_toolchain)",
     ]
   }
 }
