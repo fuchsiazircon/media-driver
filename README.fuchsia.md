@@ -13,12 +13,13 @@ Description: The Intel(R) Media Driver for VAAPI is a new VA-API (Video Accelera
 
 ### Dependencies
 
-libva and gmmlib are needed to build the media-driver.  From Fuchsia root:
+libva and gmmlib are needed to build the media-driver.  libva-utils is useful for testing. From Fuchsia root:
 
 mkdir -p third_party/intel
 git clone https://fuchsia.googlesource.com/third_party/github.com/intel/libva third_party/intel/libva
 git clone https://fuchsia.googlesource.com/third_party/github.com/intel/gmmlib third_party/intel/gmmlib
 git clone https://fuchsia.googlesource.com/third_party/github.com/intel/media-driver third_party/intel/media-driver
+git clone https://fuchsia.googlesource.com/third_party/github.com/intel/libva-utils third_party/intel/libva-utils
 
 ### Command
 
@@ -30,6 +31,10 @@ A GN action wraps fuchsia/build.sh, an out-of-tree build process based on the na
 The out of tree build emits shared libraries which currently are imported into the GN build.
 Eventually the shared libraries will be made available in CIPD.
 
+For run the mpeg2vldemo, which supports result validation:
+
+--with //third_party/intel/libva-utils/fuchsia:mpeg2vldemo
+
 ### Flags
 
 For debug logging:
@@ -39,3 +44,5 @@ For debug logging:
 ## Usage
 
 VA entry points are provided by libva.so.  This library dynamically links to the client driver library, iHD_drv_video.so.
+
+fx test mpeg2vldemo
