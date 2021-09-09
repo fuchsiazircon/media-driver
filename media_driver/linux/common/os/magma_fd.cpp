@@ -102,7 +102,7 @@ bool query_magma_fd(int fd, int32_t param, uint32_t* value_out) {
 
     case I915_PARAM_EU_TOTAL:
     case I915_PARAM_SUBSLICE_TOTAL:
-      status = magma_query2(device, kMsdIntelGenQuerySubsliceAndEuTotal, &val64);
+      status = magma_query2(device, kMagmaIntelGenQuerySubsliceAndEuTotal, &val64);
       if (status != MAGMA_STATUS_OK)
         return false;
       *value_out = (param == I915_PARAM_EU_TOTAL) ? static_cast<uint32_t>(val64) : val64 >> 32;
