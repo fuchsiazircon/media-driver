@@ -100,7 +100,7 @@ if(USE_MAGMA)
         -D_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS=1
     )
     include_directories(
-        "$ENV{FUCHSIA_DIR}/src/graphics/lib/magma/include/magma_abi"
+        "$ENV{FUCHSIA_DIR}/src/graphics/lib/magma/include/magma"
         "$ENV{FUCHSIA_DIR}/src/graphics/drivers/msd-intel-gen/include"
     )
     link_libraries(

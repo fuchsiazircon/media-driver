@@ -40,7 +40,7 @@ group("va-magma") {
   public_configs = [ ":va-magma-config" ]
   public_deps = [
     ":libva-magma-resource",
-    "//src/graphics/lib/magma/include:magma_abi",
+    "//src/graphics/lib/magma/include:magma",
   ]
 }
 

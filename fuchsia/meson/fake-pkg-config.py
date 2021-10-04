@@ -26,7 +26,7 @@ if __name__ == '__main__':
                 print("1.0.0")
             elif optlist[0][0] == "--cflags":
                 print(
-                    f"-I{fuchsia_dir}/src/graphics/lib/magma/include/magma_abi "
+                    f"-I{fuchsia_dir}/src/graphics/lib/magma/include/magma "
                 )
             elif optlist[0][0] == "--libs":
                 print(
