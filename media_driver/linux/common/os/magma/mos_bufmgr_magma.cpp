@@ -292,7 +292,7 @@ static int bufmgr_bo_map(struct mos_linux_bo *mos_linux_bo, int write_enable)
     zx_handle_t vmo_handle;
     {
         magma_handle_t handle;
-        magma_status_t status = magma_get_buffer_handle(bo->magma_bufmgr()->connection(), bo->buffer(), &handle);
+        magma_status_t status = magma_get_buffer_handle2(bo->buffer(), &handle);
         if (status != MAGMA_STATUS_OK) {
           LOG_VERBOSE("magma_get_buffer_handle failed: status %d", status);
           return -1;
