@@ -33,12 +33,6 @@
         fflush(stderr); \
 } while (0)
 
-int mos_gem_bo_wait(struct mos_linux_bo *bo, int64_t timeout_ns)
-{
-    LOG_VERBOSE("mos_gem_bo_wait unimplemented");
-    return 0;
-}
-
 void mos_bufmgr_gem_enable_reuse(struct mos_bufmgr *bufmgr)
 {
     LOG_VERBOSE("mos_bufmgr_gem_enable_reuse unimplemented");

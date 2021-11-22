@@ -25,6 +25,7 @@
 #include <zircon/process.h>
 #include <zircon/syscalls.h>
 
+#include "inflight_list.h"
 #include "mos_bufmgr.h"
 #include "mos_bufmgr_priv.h"
 #include "simple_allocator.h"
@@ -53,6 +54,7 @@ public:
     ~MagmaBufMgr();
 
     magma_connection_t connection() const { return connection_; }
+    magma_handle_t notification_handle() const { return notification_handle_; }
 
     uint32_t device_id() const { return device_id_; }
 
@@ -68,11 +70,15 @@ public:
 
     MagmaBo* CreateBo(const char *name, unsigned long size);
 
+    InflightList* inflight_list() { return &inflight_list_;}
+
 private:
     magma_connection_t connection_ {};
+    magma_handle_t notification_handle_{};
     uint32_t device_id_;
     std::mutex allocator_mutex_;
     std::unique_ptr<SimpleAllocator> allocator_ __attribute__((__guarded_by__(allocator_mutex_)));
+    InflightList inflight_list_;
 };
 
 
@@ -413,6 +419,8 @@ extern int bufmgr_bo_references(struct mos_linux_bo *bo, struct mos_linux_bo *ta
 MagmaBufMgr::MagmaBufMgr(magma_connection_t connection, uint32_t device_id) :
     connection_(connection), device_id_(device_id) {
 
+    notification_handle_ = magma_get_notification_channel_handle(connection_);
+
     mos_bufmgr::bo_alloc = bufmgr_bo_alloc;
     mos_bufmgr::bo_alloc_for_render = bufmgr_bo_alloc_for_render;
     mos_bufmgr::bo_alloc_tiled = bufmgr_bo_alloc_tiled;
@@ -569,6 +577,7 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
     constexpr uint32_t kExpectedFlags = I915_EXEC_BSD|I915_EXEC_BSD_RING1;
 
     auto bo = static_cast<MagmaBo*>(mos_linux_bo);
+    auto bufmgr = static_cast<MagmaBufMgr*>(ctx->bufmgr);
 
     LOG_VERBOSE("mos_gem_bo_context_exec2 bo %lu used %d context_id %u num_cliprects %d DR4 %d flags 0x%x kExpectedFlags 0x%x",
         bo->id(), used, ctx->ctx_id, num_cliprects, DR4, flags, kExpectedFlags);
@@ -588,6 +597,14 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
         .signal_semaphore_count = 0,
         .flags = kMagmaIntelGenCommandBufferForVideo,
     };
+
+   // Add to inflight list first to avoid race with any other thread reading completions from the
+   // notification channel, in case this thread is preempted just after sending the command buffer
+   // and the completion happens quickly.
+   bufmgr->inflight_list()->AddAndUpdate(
+                             bufmgr->connection(), resources.data(),
+                             resources.size());
+
 
     magma_status_t status = magma_execute_command_buffer_with_resources2(bo->magma_bufmgr()->connection(),
         ctx->ctx_id,
@@ -620,5 +637,21 @@ int mos_bo_gem_export_to_prime(struct mos_linux_bo *mos_linux_bo, int *prime_fd)
     }
 
     *prime_fd = handle;
+    return 0;
+}
+
+int mos_gem_bo_wait(struct mos_linux_bo *mos_linux_bo, int64_t timeout_ns)
+{
+    auto bo = static_cast<MagmaBo*>(mos_linux_bo);
+    auto bufmgr = bo->magma_bufmgr();
+    magma_status_t status = bufmgr->inflight_list()->WaitForBuffer(
+        bufmgr->connection(),
+        bufmgr->notification_handle(),
+        bo->id(),
+        timeout_ns);
+    if (status != MAGMA_STATUS_OK) {
+        LOG_VERBOSE("WaitForbuffer failed: %d", status);
+        return -1;
+    }
     return 0;
 }
