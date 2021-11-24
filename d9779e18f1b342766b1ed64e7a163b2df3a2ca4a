@@ -1,0 +1,84 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "66d5dbb2_597d408c",
+        "filename": "media_driver/linux/common/os/magma/inflight_list.cpp",
+        "patchSetId": 2
+      },
+      "lineNbr": 31,
+      "author": {
+        "id": 5011
+      },
+      "writtenOn": "2021-11-24T18:43:22Z",
+      "side": 1,
+      "message": "constexpr?",
+      "revId": "d9779e18f1b342766b1ed64e7a163b2df3a2ca4a",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "261dc824_b9d8bee9",
+        "filename": "media_driver/linux/common/os/magma/inflight_list.cpp",
+        "patchSetId": 2
+      },
+      "lineNbr": 32,
+      "author": {
+        "id": 5011
+      },
+      "writtenOn": "2021-11-24T18:43:22Z",
+      "side": 1,
+      "message": "c++ cast?",
+      "range": {
+        "startLine": 32,
+        "startChar": 11,
+        "endLine": 32,
+        "endChar": 19
+      },
+      "revId": "d9779e18f1b342766b1ed64e7a163b2df3a2ca4a",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "e41e7895_a868a989",
+        "filename": "media_driver/linux/common/os/magma/inflight_list.h",
+        "patchSetId": 2
+      },
+      "lineNbr": 65,
+      "author": {
+        "id": 5011
+      },
+      "writtenOn": "2021-11-24T18:43:22Z",
+      "side": 1,
+      "message": "given",
+      "revId": "d9779e18f1b342766b1ed64e7a163b2df3a2ca4a",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "78fb3e75_de50b1a6",
+        "filename": "media_driver/linux/common/os/magma/inflight_list.h",
+        "patchSetId": 2
+      },
+      "lineNbr": 74,
+      "author": {
+        "id": 5011
+      },
+      "writtenOn": "2021-11-24T18:43:22Z",
+      "side": 1,
+      "message": "Is it worth converting to std::mutex?",
+      "range": {
+        "startLine": 74,
+        "startChar": 3,
+        "endLine": 74,
+        "endChar": 18
+      },
+      "revId": "d9779e18f1b342766b1ed64e7a163b2df3a2ca4a",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    }
+  ]
+}
