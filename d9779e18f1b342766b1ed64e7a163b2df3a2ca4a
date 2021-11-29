@@ -18,6 +18,24 @@
       "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "fbc410f1_3ba8e934",
+        "filename": "media_driver/linux/common/os/magma/inflight_list.cpp",
+        "patchSetId": 2
+      },
+      "lineNbr": 31,
+      "author": {
+        "id": 18051
+      },
+      "writtenOn": "2021-11-29T22:49:05Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "66d5dbb2_597d408c",
+      "revId": "d9779e18f1b342766b1ed64e7a163b2df3a2ca4a",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "261dc824_b9d8bee9",
@@ -31,6 +49,30 @@
       "writtenOn": "2021-11-24T18:43:22Z",
       "side": 1,
       "message": "c++ cast?",
+      "range": {
+        "startLine": 32,
+        "startChar": 11,
+        "endLine": 32,
+        "endChar": 19
+      },
+      "revId": "d9779e18f1b342766b1ed64e7a163b2df3a2ca4a",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "170a86bd_6443b829",
+        "filename": "media_driver/linux/common/os/magma/inflight_list.cpp",
+        "patchSetId": 2
+      },
+      "lineNbr": 32,
+      "author": {
+        "id": 18051
+      },
+      "writtenOn": "2021-11-29T22:49:05Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "261dc824_b9d8bee9",
       "range": {
         "startLine": 32,
         "startChar": 11,
@@ -58,6 +100,24 @@
       "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "643c492e_e5b54c40",
+        "filename": "media_driver/linux/common/os/magma/inflight_list.h",
+        "patchSetId": 2
+      },
+      "lineNbr": 65,
+      "author": {
+        "id": 18051
+      },
+      "writtenOn": "2021-11-29T22:49:05Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "e41e7895_a868a989",
+      "revId": "d9779e18f1b342766b1ed64e7a163b2df3a2ca4a",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "78fb3e75_de50b1a6",
@@ -71,6 +131,30 @@
       "writtenOn": "2021-11-24T18:43:22Z",
       "side": 1,
       "message": "Is it worth converting to std::mutex?",
+      "range": {
+        "startLine": 74,
+        "startChar": 3,
+        "endLine": 74,
+        "endChar": 18
+      },
+      "revId": "d9779e18f1b342766b1ed64e7a163b2df3a2ca4a",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "e2bc919f_7da6d79f",
+        "filename": "media_driver/linux/common/os/magma/inflight_list.h",
+        "patchSetId": 2
+      },
+      "lineNbr": 74,
+      "author": {
+        "id": 18051
+      },
+      "writtenOn": "2021-11-29T22:49:05Z",
+      "side": 1,
+      "message": "Seems worthwhile. Done.",
+      "parentUuid": "78fb3e75_de50b1a6",
       "range": {
         "startLine": 74,
         "startChar": 3,
