@@ -80,18 +80,22 @@ ninja -C $OUT_DIR/media-driver install
 #
 # Fuchsia build expects stripped libraries
 #
+cp $OUT_DIR/install/lib/libva.so.2 $OUT_DIR/install/lib/libva.so.2.debug
 $CLANG_DIR/bin/llvm-strip $OUT_DIR/install/lib/libva.so.2
 ls -l $OUT_DIR/install/lib/libva.so.2
 $CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/lib/libva.so.2
 
+cp $OUT_DIR/install/lib/libva-magma.so.2 $OUT_DIR/install/lib/libva-magma.so.2.debug
 $CLANG_DIR/bin/llvm-strip $OUT_DIR/install/lib/libva-magma.so.2
 ls -l $OUT_DIR/install/lib/libva-magma.so.2
 $CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/lib/libva-magma.so.2
 
+cp $OUT_DIR/install/lib/libigdgmm.so.11 $OUT_DIR/install/lib/libigdgmm.so.11.debug
 $CLANG_DIR/bin/llvm-strip $OUT_DIR/install/lib/libigdgmm.so.11
 ls -l $OUT_DIR/install/lib/libigdgmm.so.11
 $CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/lib/libigdgmm.so.11
 
+cp $OUT_DIR/install/./iHD_drv_video.so $OUT_DIR/install/./iHD_drv_video.so.debug
 $CLANG_DIR/bin/llvm-strip $OUT_DIR/install/./iHD_drv_video.so
 ls -l $OUT_DIR/install/./iHD_drv_video.so
 $CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/./iHD_drv_video.so
