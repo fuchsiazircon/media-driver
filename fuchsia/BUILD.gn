@@ -64,9 +64,6 @@ if (current_toolchain == default_toolchain) {
       "$va_install_root/lib/libva-magma.so.2",
       "$va_install_root/lib/libigdgmm.so.11",
       "$va_install_root/iHD_drv_video.so",
-
-      # Placeholder is here just to force an incremental build
-      "$va_install_root/place_holder",
     ]
 
     fuchsia_dir = rebase_path("$root_build_dir/../..")
@@ -87,6 +84,8 @@ if (current_toolchain == default_toolchain) {
       "//sdk:zircon_sysroot_export",
       "//src/graphics/lib/magma/src/libmagma:libmagma_complete($shlib_toolchain)",
     ]
+
+    depfile = "$root_out_dir/build-intel-media-driver/media-driver.d"
   }
 }
 

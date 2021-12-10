@@ -33,6 +33,9 @@ export PKG_CONFIG_PATH=$OUT_DIR/install/lib/pkgconfig
 
 mkdir -p $OUT_DIR
 
+$SCRIPT_DIR/gendepsfile.py $OUT_DIR/media-driver.d --input-dir $FUCHSIA_DIR/third_party/intel/libva \
+  --input-dir $FUCHSIA_DIR/third_party/intel/gmmlib \
+  --input-dir $FUCHSIA_DIR/third_party/intel/media-driver
 #
 # Build libva with meson
 #
