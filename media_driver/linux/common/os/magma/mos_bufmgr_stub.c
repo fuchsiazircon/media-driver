@@ -319,12 +319,6 @@ int bufmgr_bo_mrb_exec2(struct mos_linux_bo *bo, int used,
     return 0;
 }
 
-int bufmgr_bo_busy(struct mos_linux_bo *bo)
-{
-    LOG_VERBOSE("bufmgr_bo_busy not implemented");
-    return 0;
-}
-
 int bufmgr_bo_madvise(struct mos_linux_bo *bo, int madv)
 {
     LOG_VERBOSE("bufmgr_bo_madvise not implemented");

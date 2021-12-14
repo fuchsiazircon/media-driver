@@ -655,3 +655,22 @@ int mos_gem_bo_wait(struct mos_linux_bo *mos_linux_bo, int64_t timeout_ns)
     }
     return 0;
 }
+
+int bufmgr_bo_busy(struct mos_linux_bo *mos_linux_bo)
+{
+    auto bo = static_cast<MagmaBo*>(mos_linux_bo);
+    auto bufmgr = bo->magma_bufmgr();
+    magma_status_t status = bufmgr->inflight_list()->WaitForBuffer(
+        bufmgr->connection(),
+        bufmgr->notification_handle(),
+        bo->id(),
+        0 /* timeout_ns */);
+    if (status == MAGMA_STATUS_TIMED_OUT) {
+        return 1;
+    } else if (status == MAGMA_STATUS_OK) {
+        return 0;
+    } else {
+        LOG_VERBOSE("bufmgr_bo_busy failed: %d", status);
+        return 0;
+    }
+}
