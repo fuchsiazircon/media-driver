@@ -267,6 +267,8 @@ static struct mos_linux_bo *bufmgr_bo_alloc_tiled(struct mos_bufmgr *bufmgr, con
     uint64_t height = get_height_with_tiling(y, tiling);
     uint64_t size = ROUND_UP_TO(stride * height, 4096);
 
+    *pitch = stride;
+
     MagmaBo* bo = static_cast<MagmaBufMgr*>(bufmgr)->CreateBo(name, size);
 
     if (bo)
