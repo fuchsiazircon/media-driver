@@ -25,11 +25,15 @@ def main():
 
     va_install_dir = "build-intel-media-driver/install"
 
-    print("DEPSFILE", args.depsfile)
+    output_files = [
+        "lib/libva.so.2", "lib/libva-magma.so.2", "lib/libigdgmm.so.11",
+        "iHD_drv_video.so"
+    ]
+
+    debug_output_files = [x + ".debug " for x in output_files]
 
     with open(args.depsfile, "w") as depsfile:
-        for output_file in ["lib/libva.so.2", "lib/libva-magma.so.2",
-                            "lib/libigdgmm.so.11", "iHD_drv_video.so"]:
+        for output_file in output_files + debug_output_files:
             depsfile.write(os.path.join(va_install_dir, output_file) + ": ")
             depsfile.write(" ".join(x.replace(' ', '\\ ') for x in file_lines))
             depsfile.write("\n")

@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 #
 
+import("//build/build_id.gni")
 import("//build/components.gni")
 
 declare_args() {
@@ -64,6 +65,10 @@ if (current_toolchain == default_toolchain) {
       "$va_install_root/lib/libva-magma.so.2",
       "$va_install_root/lib/libigdgmm.so.11",
       "$va_install_root/iHD_drv_video.so",
+      "$va_install_root/lib/libva.so.2.debug",
+      "$va_install_root/lib/libva-magma.so.2.debug",
+      "$va_install_root/lib/libigdgmm.so.11.debug",
+      "$va_install_root/iHD_drv_video.so.debug",
     ]
 
     fuchsia_dir = rebase_path("$root_build_dir/../..")
@@ -89,6 +94,30 @@ if (current_toolchain == default_toolchain) {
   }
 }
 
+build_id_entry("libva_build_id") {
+  stripped = "$va_install_root/lib/libva.so.2"
+  debug = "$va_install_root/lib/libva.so.2.debug"
+  deps = [ ":out-of-tree-build" ]
+}
+
+build_id_entry("libva_magma_build_id") {
+  stripped = "$va_install_root/lib/libva-magma.so.2"
+  debug = "$va_install_root/lib/libva-magma.so.2.debug"
+  deps = [ ":out-of-tree-build" ]
+}
+
+build_id_entry("libigdgmm_build_id") {
+  stripped = "$va_install_root/lib/libigdgmm.so.11"
+  debug = "$va_install_root/lib/libigdgmm.so.11.debug"
+  deps = [ ":out-of-tree-build" ]
+}
+
+build_id_entry("iHD_build_id") {
+  stripped = "$va_install_root/iHD_drv_video.so"
+  debug = "$va_install_root/iHD_drv_video.so.debug"
+  deps = [ ":out-of-tree-build" ]
+}
+
 group("va-intel") {
   public_deps = [
     ":gmmlib-resource",
@@ -96,5 +125,11 @@ group("va-intel") {
     ":va-intel-resource",
     ":va-magma",
   ]
-  deps = [ ":out-of-tree-build" ]
+  deps = [
+    ":iHD_build_id",
+    ":libigdgmm_build_id",
+    ":libva_build_id",
+    ":libva_magma_build_id",
+    ":out-of-tree-build",
+  ]
 }
