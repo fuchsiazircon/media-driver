@@ -707,3 +707,8 @@ int bufmgr_bo_busy(struct mos_linux_bo *mos_linux_bo)
         return 0;
     }
 }
+
+void bufmgr_bo_wait_rendering(struct mos_linux_bo *bo)
+{
+    mos_gem_bo_wait(bo, INT64_MAX);
+}

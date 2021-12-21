@@ -228,11 +228,6 @@ int bufmgr_bo_get_subdata(struct mos_linux_bo *bo, unsigned long offset,
     return 0;
 }
 
-void bufmgr_bo_wait_rendering(struct mos_linux_bo *bo)
-{
-    LOG_VERBOSE("bufmgr_bo_wait_rendering not implemented");
-}
-
 int bufmgr_bo_pad_to_size(struct mos_linux_bo *bo, uint64_t pad_to_size)
 {
     LOG_VERBOSE("bufmgr_bo_pad_to_size not implemented");
