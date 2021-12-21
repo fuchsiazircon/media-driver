@@ -39,9 +39,10 @@
 #include <vector>
 
 #define LOG_VERBOSE(msg, ...) do { \
-    if (true) \
+    if (false) {\
         fprintf(stderr, "%s:%d " msg "\n", __FILE__, __LINE__, ##__VA_ARGS__); \
         fflush(stderr); \
+    } \
 } while (0)
 
 static inline uint64_t page_size() { return sysconf(_SC_PAGESIZE); }
