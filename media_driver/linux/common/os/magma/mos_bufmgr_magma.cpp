@@ -69,6 +69,7 @@ public:
     }
 
     MagmaBo* CreateBo(const char *name, unsigned long size);
+    MagmaBo* ImportBo(int zx_handle, unsigned long size);
 
     InflightList* inflight_list() { return &inflight_list_;}
 
@@ -224,6 +225,15 @@ static struct mos_linux_bo *bufmgr_bo_alloc(struct mos_bufmgr *mos_bufmgr,
 
     return bo;
 }
+
+struct mos_linux_bo *mos_bo_gem_create_from_prime(struct mos_bufmgr *mos_bufmgr, int prime_fd, int size)
+{
+    MagmaBo* bo = static_cast<MagmaBufMgr*>(mos_bufmgr)->ImportBo(prime_fd, size);
+    if (bo)
+        LOG_VERBOSE("bo_create_from_prime size %d buffer %lu", size, bo->id());
+    return bo;
+}
+
 
 static uint64_t get_pitch_with_tiling(uint64_t pitch, uint32_t tiling)
 {
@@ -492,6 +502,26 @@ MagmaBo* MagmaBufMgr::CreateBo(const char *name, unsigned long size)
 
     return bo;
 }
+
+MagmaBo* MagmaBufMgr::ImportBo(int handle, unsigned long size)
+{
+    magma_buffer_t buffer;
+    magma_status_t status = magma_import(connection(), handle, &buffer);
+    if (status != MAGMA_STATUS_OK) {
+        LOG_VERBOSE("magma_import failed: %d", status);
+        return nullptr;
+    }
+
+    auto bo = new MagmaBo(buffer, magma_get_buffer_size(buffer), this);
+
+    if (!bo->MapGpu()) {
+        bo->RemoveRef();
+        return nullptr;
+    }
+
+    return bo;
+}
+
 
 ///////////////////////////////////////////////////////////////////////////////
 

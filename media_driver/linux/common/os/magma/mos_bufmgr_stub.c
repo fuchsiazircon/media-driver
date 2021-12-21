@@ -51,12 +51,6 @@ int mos_gem_bo_map_wc(struct mos_linux_bo *bo) {
     return 0;
 }
 
-struct mos_linux_bo *mos_bo_gem_create_from_prime(struct mos_bufmgr *bufmgr, int prime_fd, int size)
-{
-    LOG_VERBOSE("mos_bo_gem_create_from_prime unimplemented");
-    return 0;
-}
-
 int mos_gem_bo_map_gtt(struct mos_linux_bo *bo)
 {
     LOG_VERBOSE("mos_gem_bo_map_gtt unimplemented");
