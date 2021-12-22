@@ -134,3 +134,22 @@ group("va-intel") {
     ":out-of-tree-build",
   ]
 }
+
+executable("codec_runner_intel_gen_exe") {
+  output_name = "codec_runner_intel_gen"
+  sources = [ "main.cc" ]
+  deps = [
+    "//src/media/codec/codecs/vaapi:codec_runner_vaapi",
+    ":va-intel",
+    "//src/graphics/lib/magma/src/libmagma",
+  ]
+}
+
+fuchsia_package_with_single_component("codec_runner_intel_gen") {
+  manifest = "meta/codec_runner_intel_gen.cml"
+  deps = [ ":codec_runner_intel_gen_exe" ]
+}
+
+fuchsia_package_archive("codec_runner_intel_gen_archive") {
+  package = ":codec_runner_intel_gen"
+}
