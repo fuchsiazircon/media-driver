@@ -26,8 +26,8 @@ def main():
     va_install_dir = "build-intel-media-driver/install"
 
     output_files = [
-        "lib/libva.so.2", "lib/libva-magma.so.2", "lib/libigdgmm.so.11",
-        "iHD_drv_video.so"
+        "strip/libva.so.2", "strip/libva-magma.so.2", "strip/libigdgmm.so.11",
+        "strip/iHD_drv_video.so"
     ]
 
     debug_output_files = [x + ".debug " for x in output_files]

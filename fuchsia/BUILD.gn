@@ -14,11 +14,11 @@ va_install_root = "$root_out_dir/build-intel-media-driver/install"
 
 config("va-config") {
   include_dirs = [ "$va_install_root/include" ]
-  libs = [ "$va_install_root/lib/libva.so.2" ]
+  libs = [ "$va_install_root/strip/libva.so.2" ]
 }
 
 resource("libva-resource") {
-  sources = [ "$va_install_root/lib/libva.so.2" ]
+  sources = [ "$va_install_root/strip/libva.so.2" ]
   outputs = [ "lib/libva.so.2" ]
 }
 
@@ -29,11 +29,11 @@ group("va") {
 
 config("va-magma-config") {
   include_dirs = [ "$va_install_root/include" ]
-  libs = [ "$va_install_root/lib/libva-magma.so.2" ]
+  libs = [ "$va_install_root/strip/libva-magma.so.2" ]
 }
 
 resource("libva-magma-resource") {
-  sources = [ "$va_install_root/lib/libva-magma.so.2" ]
+  sources = [ "$va_install_root/strip/libva-magma.so.2" ]
   outputs = [ "lib/libva-magma.so.2" ]
 }
 
@@ -46,12 +46,12 @@ group("va-magma") {
 }
 
 resource("gmmlib-resource") {
-  sources = [ "$va_install_root/lib/libigdgmm.so.11" ]
+  sources = [ "$va_install_root/strip/libigdgmm.so.11" ]
   outputs = [ "lib/libigdgmm.so.11" ]
 }
 
 resource("va-intel-resource") {
-  sources = [ "$va_install_root/iHD_drv_video.so" ]
+  sources = [ "$va_install_root/strip/iHD_drv_video.so" ]
   outputs = [ "lib/iHD_drv_video.so" ]
 }
 
@@ -61,14 +61,14 @@ if (current_toolchain == default_toolchain) {
     script = "build.sh"
 
     outputs = [
-      "$va_install_root/lib/libva.so.2",
-      "$va_install_root/lib/libva-magma.so.2",
-      "$va_install_root/lib/libigdgmm.so.11",
-      "$va_install_root/iHD_drv_video.so",
-      "$va_install_root/lib/libva.so.2.debug",
-      "$va_install_root/lib/libva-magma.so.2.debug",
-      "$va_install_root/lib/libigdgmm.so.11.debug",
-      "$va_install_root/iHD_drv_video.so.debug",
+      "$va_install_root/strip/libva.so.2",
+      "$va_install_root/strip/libva-magma.so.2",
+      "$va_install_root/strip/libigdgmm.so.11",
+      "$va_install_root/strip/iHD_drv_video.so",
+      "$va_install_root/strip/libva.so.2.debug",
+      "$va_install_root/strip/libva-magma.so.2.debug",
+      "$va_install_root/strip/libigdgmm.so.11.debug",
+      "$va_install_root/strip/iHD_drv_video.so.debug",
     ]
 
     fuchsia_dir = rebase_path("$root_build_dir/../..")
@@ -95,26 +95,26 @@ if (current_toolchain == default_toolchain) {
 }
 
 build_id_entry("libva_build_id") {
-  stripped = "$va_install_root/lib/libva.so.2"
-  debug = "$va_install_root/lib/libva.so.2.debug"
+  stripped = "$va_install_root/strip/libva.so.2"
+  debug = "$va_install_root/strip/libva.so.2.debug"
   deps = [ ":out-of-tree-build" ]
 }
 
 build_id_entry("libva_magma_build_id") {
-  stripped = "$va_install_root/lib/libva-magma.so.2"
-  debug = "$va_install_root/lib/libva-magma.so.2.debug"
+  stripped = "$va_install_root/strip/libva-magma.so.2"
+  debug = "$va_install_root/strip/libva-magma.so.2.debug"
   deps = [ ":out-of-tree-build" ]
 }
 
 build_id_entry("libigdgmm_build_id") {
-  stripped = "$va_install_root/lib/libigdgmm.so.11"
-  debug = "$va_install_root/lib/libigdgmm.so.11.debug"
+  stripped = "$va_install_root/strip/libigdgmm.so.11"
+  debug = "$va_install_root/strip/libigdgmm.so.11.debug"
   deps = [ ":out-of-tree-build" ]
 }
 
 build_id_entry("iHD_build_id") {
-  stripped = "$va_install_root/iHD_drv_video.so"
-  debug = "$va_install_root/iHD_drv_video.so.debug"
+  stripped = "$va_install_root/strip/iHD_drv_video.so"
+  debug = "$va_install_root/strip/iHD_drv_video.so.debug"
   deps = [ ":out-of-tree-build" ]
 }
 
