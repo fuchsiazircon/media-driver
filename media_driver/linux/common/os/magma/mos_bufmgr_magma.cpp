@@ -622,12 +622,19 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
 
     auto& resources = bo->exec_resources();
 
-    magma_command_buffer command_buffer = {
+    magma_exec_command_buffer command_buffer = {
+        .resource_index = 0,
+        .start_offset = 0
+    };
+
+    magma_command_descriptor descriptor = {
         .resource_count = resources.size(),
-        .batch_buffer_resource_index = 0,
-        .batch_start_offset = 0,
+        .command_buffer_count = 1,
         .wait_semaphore_count = 0,
         .signal_semaphore_count = 0,
+        .resources = resources.data(),
+        .command_buffers = &command_buffer,
+        .semaphore_ids = semaphore_ids,
         .flags = kMagmaIntelGenCommandBufferForVideo,
     };
 
@@ -639,14 +646,11 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
                              resources.size());
 
 
-    magma_status_t status = magma_execute_command_buffer_with_resources2(bo->magma_bufmgr()->connection(),
-        ctx->ctx_id,
-        &command_buffer,
-        resources.data(),
-        semaphore_ids);
+    magma_status_t status = magma_execute_command(bo->magma_bufmgr()->connection(),
+        ctx->ctx_id, &descriptor);
 
     if (status != MAGMA_STATUS_OK) {
-        LOG_VERBOSE("magma_execute_command_buffer_with_resources failed: %d", status);
+        LOG_VERBOSE("magma_execute_command failed: %d", status);
         return -1;
     }
 
