@@ -91,6 +91,7 @@ if (current_toolchain == default_toolchain) {
     ]
 
     depfile = "$root_out_dir/build-intel-media-driver/media-driver.d"
+    no_output_dir_leaks = false
   }
 }
 
