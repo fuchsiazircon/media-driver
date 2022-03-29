@@ -46,10 +46,6 @@ struct mos_linux_bo * mos_bo_gem_create_from_name(struct mos_bufmgr *bufmgr,
     return NULL;
 }
 
-int mos_gem_bo_map_wc(struct mos_linux_bo *bo) {
-    LOG_VERBOSE("mos_gem_bo_map_wc unimplemented");
-    return 0;
-}
 
 int mos_gem_bo_map_gtt(struct mos_linux_bo *bo)
 {
@@ -148,12 +144,6 @@ mos_get_reset_stats(struct mos_linux_context *ctx,
 void mos_gem_vm_destroy(struct mos_bufmgr *bufmgr, struct drm_i915_gem_vm_control* vm)
 {
     LOG_VERBOSE("mos_gem_vm_destroy unimplemented");
-}
-
-int mos_gem_bo_unmap_wc(struct mos_linux_bo *bo)
-{
-    LOG_VERBOSE("mos_gem_bo_unmap_wc unimplemented");
-    return 0;
 }
 
 int mos_get_context_param_sseu(struct mos_linux_context *ctx,

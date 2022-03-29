@@ -716,3 +716,14 @@ void bufmgr_bo_wait_rendering(struct mos_linux_bo *bo)
 {
     mos_gem_bo_wait(bo, INT64_MAX);
 }
+
+int mos_gem_bo_map_wc(struct mos_linux_bo *bo) {
+    // Currently only cache-coherent systems are supported, so WC mapping should be unnecessary.
+    // TODO(fxbug.dev/97510): Add support for WC mappings.
+    return bufmgr_bo_map(bo, 1);
+}
+
+int mos_gem_bo_unmap_wc(struct mos_linux_bo *bo)
+{
+    return bufmgr_bo_unmap(bo);
+}
