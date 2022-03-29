@@ -607,7 +607,7 @@ bool mos_gem_bo_is_softpin(struct mos_linux_bo *bo)
 int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct mos_linux_context *ctx,
                            drm_clip_rect_t *cliprects, int num_cliprects, int DR4,
                            unsigned int flags, int *fence) {
-    constexpr uint32_t kExpectedFlags = I915_EXEC_BSD|I915_EXEC_BSD_RING1;
+    constexpr uint32_t kExpectedFlags = I915_EXEC_BSD|I915_EXEC_BSD_RING1|I915_EXEC_RENDER;
 
     auto bo = static_cast<MagmaBo*>(mos_linux_bo);
     auto bufmgr = static_cast<MagmaBufMgr*>(ctx->bufmgr);
@@ -626,6 +626,18 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
         .resource_index = 0,
         .start_offset = 0
     };
+    int magma_flags = 0;
+    switch (flags & I915_EXEC_RING_MASK) {
+        case I915_EXEC_RENDER:
+            magma_flags = 0;
+            break;
+        case I915_EXEC_BSD:
+            magma_flags = kMagmaIntelGenCommandBufferForVideo;
+            break;
+        default:
+            LOG_VERBOSE("unexpected ring 0x%x", flags & I915_EXEC_RING_MASK);
+            assert(false);
+    }
 
     magma_command_descriptor descriptor = {
         .resource_count = resources.size(),
@@ -635,7 +647,7 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
         .resources = resources.data(),
         .command_buffers = &command_buffer,
         .semaphore_ids = semaphore_ids,
-        .flags = kMagmaIntelGenCommandBufferForVideo,
+        .flags = magma_flags,
     };
 
    // Add to inflight list first to avoid race with any other thread reading completions from the
