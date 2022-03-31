@@ -274,6 +274,12 @@ MOS_STATUS HWInfo_GetGfxInfo(int32_t           fd,
     MEDIA_WR_SKU(skuTable, FtrGpGpuMidBatchPreempt, 0);
     MEDIA_WR_SKU(skuTable, FtrGpGpuMidThreadLevelPreempt, 0);
 
+#if defined(USE_MAGMA)
+    // Magma doesn't support mapping through the GTT to do swizzling.
+    // TODO(fxbug.dev/96743): Implement/use swizzling in Magma.
+    MEDIA_WR_SKU(skuTable, FtrUseSwSwizzling, 1);
+#endif
+
 #if (_DEBUG || _RELEASE_INTERNAL)
     // User feature read to detect if simulation environment (MediaSolo) is enabled
     MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
