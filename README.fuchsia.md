@@ -13,13 +13,8 @@ Description: The Intel(R) Media Driver for VAAPI is a new VA-API (Video Accelera
 
 ### Dependencies
 
-libva and gmmlib are needed to build the media-driver.  libva-utils is useful for testing. From Fuchsia root:
-
-mkdir -p third_party/intel
-git clone https://fuchsia.googlesource.com/third_party/github.com/intel/libva third_party/intel/libva
-git clone https://fuchsia.googlesource.com/third_party/github.com/intel/gmmlib third_party/intel/gmmlib
-git clone https://fuchsia.googlesource.com/third_party/github.com/intel/media-driver third_party/intel/media-driver
-git clone https://fuchsia.googlesource.com/third_party/github.com/intel/libva-utils third_party/intel/libva-utils
+libva and gmmlib are needed to build the media-driver.  libva-utils is useful for testing.
+Run `jiri init -fetch-optional=vaapi-intel`, then run `jiri update` for the change to take effect.
 
 ### Command
 
