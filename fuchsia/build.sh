@@ -46,6 +46,7 @@ meson --prefix=$OUT_DIR/install --cross-file $OUT_DIR/fuchsia.cross \
   -Dwith_x11=no\
   -Dwith_glx=no\
   -Dwith_magma=yes\
+  -Dsysconfdir=/pkg/data\
   -Ddriverdir=. \
   $FUCHSIA_DIR/third_party/intel/libva $OUT_DIR/libva
 ninja -C $OUT_DIR/libva install
@@ -78,7 +79,8 @@ cmake -GNinja -S $FUCHSIA_DIR/third_party/intel/media-driver -B $OUT_DIR/media-d
   -DCMAKE_INSTALL_PREFIX=$OUT_DIR/install\
   -DFUCHSIA_TOOLCHAIN=$CLANG_DIR\
   -DFUCHSIA_SYSTEM_PROCESSOR=x86_64\
-  -DFUCHSIA_SYSROOT=$SYSROOT_DIR
+  -DFUCHSIA_SYSROOT=$SYSROOT_DIR\
+  -DCMAKE_SKIP_RPATH=ON
 ninja -C $OUT_DIR/media-driver install
 
 #
