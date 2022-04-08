@@ -16,15 +16,19 @@ Description: The Intel(R) Media Driver for VAAPI is a new VA-API (Video Accelera
 libva and gmmlib are needed to build the media-driver.  libva-utils is useful for testing.
 Run `jiri init -fetch-optional=vaapi-intel`, then run `jiri update` for the change to take effect.
 
-### Command
+### Codec Runner
+
+The codec runner is used by Fuchsia applications to decode/encode video.
 
 Add to fx set:
 
---with //third_party/intel/media-driver/fuchsia:va-intel
+--with //third_party/intel/media-driver/fuchsia:codec_runner_intel_gen
 
 A GN action wraps fuchsia/build.sh, an out-of-tree build process based on the native build systems (meson and cmake).
 The out of tree build emits shared libraries which currently are imported into the GN build.
 Eventually the shared libraries will be made available in CIPD.
+
+### Command
 
 For run the mpeg2vldemo, which supports result validation:
 
