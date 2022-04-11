@@ -26,7 +26,7 @@ Add to fx set:
 
 A GN action wraps fuchsia/build.sh, an out-of-tree build process based on the native build systems (meson and cmake).
 The out of tree build emits shared libraries which currently are imported into the GN build.
-Eventually the shared libraries will be made available in CIPD.
+
 
 ### Building tests
 
@@ -45,3 +45,13 @@ For debug logging:
 VA entry points are provided by libva.so.  This library dynamically links to the client driver library, iHD_drv_video.so.
 
 fx test mpeg2vldemo
+
+## Uploading to CIPD and rolling
+
+1. Build the codec runner in release mode
+2. Run `python3 fuchsia/upload.py --out-dir=<OUT_DIR>`
+3. Build the codec runner in debug mode
+4. Run `python3 fuchsia/upload.py --out-dir=<OUT_DIR> --debug`
+5. The scripts modified the integration/ repo, so upload a change to that.
+
+
