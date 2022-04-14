@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "codec_adapter_vaapi_decoder.h"
+#include "codec_adapter_vaapi_encoder.h"
 #include "codec_runner_app.h"
 #include "vaapi_utils.h"
 
@@ -16,7 +17,7 @@ int main(int argc, char* argv[]) {
     return -1;
   }
 
-  CodecRunnerApp<CodecAdapterVaApiDecoder, NoAdapter> codec_runner;
+  CodecRunnerApp<CodecAdapterVaApiDecoder, CodecAdapterVaApiEncoder> codec_runner;
   codec_runner.Init();
   codec_runner.Serve();
   codec_runner.Run();
