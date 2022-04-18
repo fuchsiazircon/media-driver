@@ -79,11 +79,11 @@ class IntelDriver(CommonDriver):
         self.symbol_package_name = "fuchsia/" + package_name_base + debug_suffix + "-debug-symbols" + platform_suffix
         self.symbol_package_dir = self.package_dir + "-symbols"
         self.symbol_input_names = [
-            "build-intel-media-driver/install/strip/iHD_drv_video.so",
-            "build-intel-media-driver/install/strip/libva-magma.so.2",
-            "build-intel-media-driver/install/strip/libigdgmm.so.11",
-            "build-intel-media-driver/install/strip/libva.so.2",
-            "codec_runner_intel_gen",
+            "build-intel-media-driver/install/strip/iHD_drv_video.so.debug",
+            "build-intel-media-driver/install/strip/libva-magma.so.2.debug",
+            "build-intel-media-driver/install/strip/libigdgmm.so.11.debug",
+            "build-intel-media-driver/install/strip/libva.so.2.debug",
+            "exe.unstripped/codec_runner_intel_gen",
         ]
 
     def GnArgs(self):
@@ -260,5 +260,5 @@ for driver in driver_list:
     if driver.symbol_package_name:
         print_latest_package_info(
             driver.symbol_package_name, PREBUILT_BUILD_ID_DIR, public_manifest,
-            "debug-symbols,debug-symbols-arm64,debug-symbols-" +
+            "debug-symbols,debug-symbols-x64,debug-symbols-" +
             driver.driver_type)
