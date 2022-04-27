@@ -70,7 +70,7 @@ class IntelDriver(CommonDriver):
 
         # Package dir is in the out directory to avoid dirtying source directories.
         self.package_dir = os.path.join(
-            args.out_dir, "build-intel-media-driver",
+            out_dir, "build-intel-media-driver",
             "codec_runner_intel_gen" + debug_suffix)
         package_name_base = "third_party/intel/media-driver/codec_runner_intel_gen"
         self.package_name = "fuchsia/" + package_name_base + debug_suffix + platform_suffix
@@ -197,7 +197,7 @@ for driver in driver_list:
                 ".debug=" + os.path.join(out_dir, symbol_input_name),
                 "-build-id-dir", driver.symbol_package_dir,
                 "-stamp=" + os.path.join(
-                    args.out_dir,
+                    out_dir,
                     "build-intel-media-driver-stamp-" + debug_suffix + str(i))
             ])
 
