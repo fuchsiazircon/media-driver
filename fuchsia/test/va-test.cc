@@ -46,7 +46,7 @@ class VaTest : public testing::Test {
 
       {
         uint64_t vendor_id;
-        magma_status_t magma_status = magma_query2(device_, MAGMA_QUERY_VENDOR_ID, &vendor_id);
+        magma_status_t magma_status = magma_query(device_, MAGMA_QUERY_VENDOR_ID, nullptr, &vendor_id);
         if (magma_status == MAGMA_STATUS_OK && vendor_id == vendor_id_) {
           break;
         }

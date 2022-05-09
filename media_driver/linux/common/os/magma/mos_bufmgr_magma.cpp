@@ -534,9 +534,9 @@ struct mos_bufmgr* mos_bufmgr_gem_init(int fd, int /*batch_size*/)
     uint32_t device_id;
     {
         uint64_t val;
-        magma_status_t status = magma_query2(unowned_device, MAGMA_QUERY_DEVICE_ID, &val);
+        magma_status_t status = magma_query(unowned_device, MAGMA_QUERY_DEVICE_ID, nullptr, &val);
         if (status != MAGMA_STATUS_OK) {
-            LOG_VERBOSE("magma_query2 failed: %d", status);
+            LOG_VERBOSE("magma_query failed: %d", status);
             return nullptr;
         }
         device_id = static_cast<uint32_t>(val);
