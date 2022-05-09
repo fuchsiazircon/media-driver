@@ -10,11 +10,13 @@ import shutil
 import subprocess
 import argparse
 import re
+import json
 
 # Where all prebuilt debug binaries go.
 PREBUILT_BUILD_ID_DIR = "prebuilt/.build-id"
 
-parser = argparse.ArgumentParser(description="Upload Intel media driver to CIPD")
+parser = argparse.ArgumentParser(
+    description="Upload Intel media driver to CIPD")
 
 parser.add_argument("--out-dir", required=True)
 parser.add_argument("--dry-run", action="store_true")
@@ -83,8 +85,21 @@ class IntelDriver(CommonDriver):
             "build-intel-media-driver/install/strip/libva-magma.so.2.debug",
             "build-intel-media-driver/install/strip/libigdgmm.so.11.debug",
             "build-intel-media-driver/install/strip/libva.so.2.debug",
-            "exe.unstripped/codec_runner_intel_gen",
         ]
+        # Path to unstripped codec_runner_intel_gen varies depending on whether variants are used in
+        # the build. binaries.json knows the correct path.
+        with open(os.path.join(out_dir, "binaries.json"), "r") as binaries:
+            binary_json = json.load(binaries)
+            for entry in binary_json:
+                if not entry["os"] == "fuchsia":
+                    continue
+                if not entry["type"] == "executable":
+                    continue
+                if not entry["label"].startswith(
+                        "//third_party/intel/media-driver/fuchsia:codec_runner_intel_gen_exe("
+                ):
+                    continue
+                self.symbol_input_names.append(entry["debug"])
 
     def GnArgs(self):
         return [
