@@ -17,10 +17,17 @@ int main(int argc, char* argv[]) {
     return -1;
   }
 
-  CodecRunnerApp<CodecAdapterVaApiDecoder, CodecAdapterVaApiEncoder> codec_runner;
-  codec_runner.Init();
-  codec_runner.Serve();
-  codec_runner.Run();
+  {
+    CodecRunnerApp<CodecAdapterVaApiDecoder, CodecAdapterVaApiEncoder> codec_runner;
+    codec_runner.Init();
+    codec_runner.Serve();
+    codec_runner.Run();
+  }  // ~codec_runner
+
+  if (!VADisplayWrapper::DestroySingleton()) {
+    fprintf(stderr, "Failed to terminate VADisplay\n");
+    return -1;
+  }
 
   return 0;
 }
