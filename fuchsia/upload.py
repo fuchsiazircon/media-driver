@@ -114,15 +114,19 @@ dir_path = os.path.join(fuchsia_root, "third_party/intel/media-driver/fuchsia")
 os.chdir(dir_path)
 
 for driver in driver_list:
-    git_branch = subprocess.check_output(
+    current_head = subprocess.check_output(
+        ["git", "-C", driver.git_repo_location, "rev-parse", "--short",
+         "HEAD"]).decode("utf-8").strip()
+    jiri_head = subprocess.check_output(
         [
-            "git", "-C", driver.git_repo_location, "rev-parse", "--abbrev-ref",
-            "HEAD"
+            "git", "-C", driver.git_repo_location, "rev-parse", "--short",
+            "JIRI_HEAD"
         ]).decode("utf-8").strip()
-    if git_branch != "main":
+
+    if current_head != jiri_head:
         print(
-            "Git repo %s on incorrect branch %s (should be main)" %
-            (driver.repo_name, git_branch))
+            "Git repo %s HEAD is commit %s (JIRI_HEAD is commit %s)" %
+            (driver.repo_name, current_head, jiri_head))
         if args.ignore_branch:
             print("Ignoring")
         else:
