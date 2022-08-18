@@ -178,16 +178,16 @@ bool MagmaBo::MapGpu() {
     }
 
     uint64_t page_count = size / page_size();
-    constexpr uint64_t kFlags = MAGMA_GPU_MAP_FLAG_READ | MAGMA_GPU_MAP_FLAG_EXECUTE |
-        MAGMA_GPU_MAP_FLAG_WRITE;
+    constexpr uint64_t kFlags = MAGMA_MAP_FLAG_READ | MAGMA_MAP_FLAG_EXECUTE |
+        MAGMA_MAP_FLAG_WRITE;
 
-    LOG_VERBOSE("MapGpu buffer %lu addr 0x%lx", id(), offset64);
+    LOG_VERBOSE("Map buffer %lu addr 0x%lx", id(), offset64);
 
-    magma_status_t status = magma_map_buffer_gpu(magma_bufmgr()->connection(),
-        buffer(), 0 /*page_offset*/, page_count, offset64, kFlags);
+    magma_status_t status = magma_map_buffer(magma_bufmgr()->connection(),
+        offset64, buffer(), /*page_offset=*/0, page_count * PAGE_SIZE, kFlags);
 
     if (status != MAGMA_STATUS_OK) {
-        LOG_VERBOSE("magma_map_buffer_gpu failed: %d", status);
+        LOG_VERBOSE("magma_map_buffer failed: %d", status);
         return false;
     }
 
