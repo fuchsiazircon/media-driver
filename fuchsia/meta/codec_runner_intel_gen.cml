@@ -25,6 +25,11 @@
                 "fuchsia.tracing.provider.Registry",
             ],
         },
+        {
+            storage: "custom_artifacts",
+            rights: [ "rw*" ],
+            path: "/custom_artifacts",
+        },
     ],
     expose: [
         {
