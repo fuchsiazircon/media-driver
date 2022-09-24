@@ -29,7 +29,7 @@
 
 #define LOG_VERBOSE(msg, ...) do { \
     if (true) \
-        fprintf(stderr, "%s:%d " msg "\n", __FILE__, __LINE__, ##__VA_ARGS__); \
+        fprintf(stderr, "mos_bufmgr_stub:%d " msg "\n", __LINE__, ##__VA_ARGS__); \
         fflush(stderr); \
 } while (0)
 
@@ -76,24 +76,6 @@ int mos_query_device_blob(int fd, MEDIA_SYSTEM_INFO* gfx_info)
     return -1;
 }
 
-int mos_query_engines_count(struct mos_bufmgr *bufmgr,
-                      unsigned int *nengine)
-
-{
-    LOG_VERBOSE("mos_query_engines_count unimplemented");
-    return 0;
-}
-
-int mos_query_engines(struct mos_bufmgr *bufmgr,
-                      __u16 engine_class,
-                      __u64 caps,
-                      unsigned int *nengine,
-                      struct i915_engine_class_instance *ci)
-{
-    LOG_VERBOSE("mos_query_engines unimplemented");
-    return 0;
-}
-
 int mos_get_context_param(struct mos_linux_context *ctx,
                 uint32_t size,
                 uint64_t param,
@@ -110,12 +92,6 @@ int mos_set_context_param(struct mos_linux_context *ctx,
 {
     LOG_VERBOSE("mos_set_context_param unimplemented");
     return 0;
-}
-
-struct mos_linux_context *mos_gem_context_create_ext(struct mos_bufmgr *bufmgr, __u32 flags)
-{
-    LOG_VERBOSE("mos_gem_context_create_ext unimplemented");
-    return NULL;
 }
 
 struct drm_i915_gem_vm_control* mos_gem_vm_create(struct mos_bufmgr *bufmgr)
@@ -167,14 +143,6 @@ uint8_t mos_switch_off_n_bits(uint8_t in_mask, int n)
 int mos_set_context_param_sseu(struct mos_linux_context *ctx,
                 struct drm_i915_gem_context_param_sseu sseu) {
     LOG_VERBOSE("mos_set_context_param_sseu unimplemented");
-    return 0;
-}
-
-int mos_set_context_param_load_balance(struct mos_linux_context *ctx,
-                     struct i915_engine_class_instance *ci,
-                     unsigned int count)
-{
-    LOG_VERBOSE("mos_set_context_param_load_balance unimplemented");
     return 0;
 }
 
