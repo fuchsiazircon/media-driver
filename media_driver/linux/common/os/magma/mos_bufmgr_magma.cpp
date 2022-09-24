@@ -40,7 +40,7 @@
 
 #define LOG_VERBOSE(msg, ...) do { \
     if (false) {\
-        fprintf(stderr, "%s:%d " msg "\n", __FILE__, __LINE__, ##__VA_ARGS__); \
+        fprintf(stderr, "mos_bufmgr_magma:%d " msg "\n", __LINE__, ##__VA_ARGS__); \
         fflush(stderr); \
     } \
 } while (0)
@@ -195,6 +195,17 @@ bool MagmaBo::MapGpu() {
 
     return true;
 }
+
+struct MagmaContext : public mos_linux_context {
+    MagmaContext(struct mos_bufmgr* bufmgr, uint32_t context_id) {
+        this->ctx_id = context_id;
+        this->bufmgr = bufmgr;
+        this->pOsContext = nullptr;
+        this->vm = nullptr;
+    }
+
+    uint32_t load_balancing_count = 0;
+};
 
 static void bufmgr_destroy(struct mos_bufmgr* mos_bufmgr)
 {
@@ -566,20 +577,24 @@ struct mos_linux_context* mos_gem_context_create(struct mos_bufmgr *mos_bufmgr)
     }
     assert(context_id);
 
-    auto context = new mos_linux_context;
-
-    context->ctx_id = context_id;
-    context->bufmgr = bufmgr;
-    context->pOsContext = NULL;
-    context->vm = NULL;
+    auto context = new MagmaContext(mos_bufmgr, context_id);
 
     LOG_VERBOSE("mos_gem_context_create context_id %u", context_id);
 
     return context;
 }
 
-void mos_gem_context_destroy(struct mos_linux_context *context)
+struct mos_linux_context *
+mos_gem_context_create_ext(struct mos_bufmgr *bufmgr, __u32 flags)
 {
+    assert(flags == 0);
+    return mos_gem_context_create(bufmgr);
+}
+
+void mos_gem_context_destroy(struct mos_linux_context *mos_context)
+{
+    auto context = static_cast<MagmaContext*>(mos_context);
+
     LOG_VERBOSE("mos_gem_context_destroy context_id %u", context->ctx_id);
 
     auto bufmgr = static_cast<MagmaBufMgr*>(context->bufmgr);
@@ -587,6 +602,35 @@ void mos_gem_context_destroy(struct mos_linux_context *context)
     magma_release_context(bufmgr->connection(), context->ctx_id);
 
     delete context;
+}
+
+int mos_set_context_param_load_balance(struct mos_linux_context *mos_context,
+                     struct i915_engine_class_instance *ci,
+                     unsigned int count)
+{
+    LOG_VERBOSE("mos_set_context_param_load_balance: count %u", count);
+
+    assert(count > 0);
+
+    // Magma doesn't support load balancing but enabling this on Linux uses
+    // I915_CONTEXT_PARAM_ENGINES which changes the meaning of the exec ring
+    // to an array index (see mos_gem_bo_context_exec2).
+    for (uint32_t i = 0; i < count; i++) {
+        if (ci->engine_class != I915_ENGINE_CLASS_VIDEO) {
+            LOG_VERBOSE("Unhandled engine class: %u", ci->engine_class);
+            return -1;
+        }
+        if (ci->engine_instance != 0) {
+            LOG_VERBOSE("Unhandled engine instance: %u", ci->engine_instance);
+            return -1;
+        }
+    }
+
+    auto context = static_cast<MagmaContext*>(mos_context);
+
+    context->load_balancing_count = count;
+
+    return 0;
 }
 
 int mos_bufmgr_gem_get_devid(struct mos_bufmgr *mos_bufmgr)
@@ -604,16 +648,17 @@ bool mos_gem_bo_is_softpin(struct mos_linux_bo *bo)
     return true;
 }
 
-int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct mos_linux_context *ctx,
+int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct mos_linux_context *mos_context,
                            drm_clip_rect_t *cliprects, int num_cliprects, int DR4,
                            unsigned int flags, int *fence) {
     constexpr uint32_t kExpectedFlags = I915_EXEC_BSD|I915_EXEC_BSD_RING1|I915_EXEC_RENDER;
 
+    auto context = static_cast<MagmaContext*>(mos_context);
     auto bo = static_cast<MagmaBo*>(mos_linux_bo);
-    auto bufmgr = static_cast<MagmaBufMgr*>(ctx->bufmgr);
+    auto bufmgr = static_cast<MagmaBufMgr*>(context->bufmgr);
 
     LOG_VERBOSE("mos_gem_bo_context_exec2 bo %lu used %d context_id %u num_cliprects %d DR4 %d flags 0x%x kExpectedFlags 0x%x",
-        bo->id(), used, ctx->ctx_id, num_cliprects, DR4, flags, kExpectedFlags);
+        bo->id(), used, context->ctx_id, num_cliprects, DR4, flags, kExpectedFlags);
 
     assert((flags & ~kExpectedFlags) == 0); // only these flags
 
@@ -627,7 +672,19 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
         .start_offset = 0
     };
     int magma_flags = 0;
-    switch (flags & I915_EXEC_RING_MASK) {
+
+    uint32_t exec_ring = flags & I915_EXEC_RING_MASK;
+
+    if (context->load_balancing_count) {
+        if (exec_ring >= context->load_balancing_count) {
+            LOG_VERBOSE("Unexpected exec ring index: %u", exec_ring);
+            return -1;
+        }
+        // For now Magma assumes targetting of a single video engine.
+        assert(exec_ring == 0);
+        magma_flags = kMagmaIntelGenCommandBufferForVideo;
+
+    } else switch (exec_ring) {
         case I915_EXEC_RENDER:
             magma_flags = 0;
             break;
@@ -659,7 +716,7 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
 
 
     magma_status_t status = magma_execute_command(bo->magma_bufmgr()->connection(),
-        ctx->ctx_id, &descriptor);
+        context->ctx_id, &descriptor);
 
     if (status != MAGMA_STATUS_OK) {
         LOG_VERBOSE("magma_execute_command failed: %d", status);
@@ -738,4 +795,42 @@ int mos_gem_bo_map_wc(struct mos_linux_bo *bo) {
 int mos_gem_bo_unmap_wc(struct mos_linux_bo *bo)
 {
     return bufmgr_bo_unmap(bo);
+}
+
+int mos_query_engines_count(struct mos_bufmgr *bufmgr,
+                      unsigned int *nengine)
+{
+    // Only render, media/video supported
+    *nengine = 2;
+    return 0;
+}
+
+int mos_query_engines(struct mos_bufmgr *bufmgr,
+                      __u16 engine_class,
+                      __u64 caps,
+                      unsigned int *nengine,
+                      struct i915_engine_class_instance *ci)
+{
+    if (*nengine < 1)
+        return -1;
+
+    *nengine = 0;
+
+    // TODO - query the MSD for these
+    switch (engine_class) {
+        case I915_ENGINE_CLASS_RENDER:
+            ci[*nengine].engine_class = I915_ENGINE_CLASS_RENDER;
+            ci[*nengine].engine_instance = 0;
+            *nengine += 1;
+            break;
+        case I915_ENGINE_CLASS_VIDEO:
+            ci[*nengine].engine_class = I915_ENGINE_CLASS_VIDEO;
+            ci[*nengine].engine_instance = 0;
+            *nengine += 1;
+            break;
+        default:
+            break;
+    }
+
+    return 0;
 }
