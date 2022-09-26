@@ -433,7 +433,10 @@ MOS_STATUS MosInterface::InitStreamParameters(
 
     context->bIsAtomSOC           = false;
     context->bFreeContext         = true;
-#if !defined(ANDROID) && !defined(__Fuchsia__)
+#if defined(__Fuchsia__)
+    // TODO(TBD)
+    context->bKMDHasVCS2          = false;
+#elif !defined(ANDROID)
     {
         drm_i915_getparam_t gp;
         int32_t             ret   = -1;
@@ -453,9 +456,6 @@ MOS_STATUS MosInterface::InitStreamParameters(
             context->bKMDHasVCS2 = false;
         }
     }
-#else
-    //TODO(fxbug.dev/78281) - remove
-    fprintf(stderr, "%s:%d MosInterface::InitStreamParameters not implemented\n", __FILE__, __LINE__);
 #endif
 
     // read "Linux PerformanceTag Enable" user feature key

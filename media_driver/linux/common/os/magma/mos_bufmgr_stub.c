@@ -94,19 +94,6 @@ int mos_set_context_param(struct mos_linux_context *ctx,
     return 0;
 }
 
-struct drm_i915_gem_vm_control* mos_gem_vm_create(struct mos_bufmgr *bufmgr)
-{
-    LOG_VERBOSE("mos_gem_vm_create unimplemented");
-    return NULL;
-}
-
-struct mos_linux_context *
-mos_gem_context_create_shared(struct mos_bufmgr *bufmgr, mos_linux_context* ctx, __u32 flags)
-{
-    LOG_VERBOSE("mos_gem_context_create_shared unimplemented");
-    return NULL;
-}
-
 int
 mos_get_reset_stats(struct mos_linux_context *ctx,
               uint32_t *reset_count,
@@ -115,11 +102,6 @@ mos_get_reset_stats(struct mos_linux_context *ctx,
 {
     LOG_VERBOSE("mos_get_reset_stats unimplemented");
     return 0;
-}
-
-void mos_gem_vm_destroy(struct mos_bufmgr *bufmgr, struct drm_i915_gem_vm_control* vm)
-{
-    LOG_VERBOSE("mos_gem_vm_destroy unimplemented");
 }
 
 int mos_get_context_param_sseu(struct mos_linux_context *ctx,
