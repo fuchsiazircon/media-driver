@@ -74,6 +74,21 @@ public:
 
     InflightList* inflight_list() { return &inflight_list_;}
 
+    uint32_t next_fake_vm_id() {
+        uint32_t id = next_fake_vm_id_.fetch_add(1);
+        // Don't support wrap around.
+        assert(id != 0);
+        return id;
+    }
+
+    static constexpr uint32_t kInvalidVmId = 0;
+
+    uint32_t GetVmId(uint32_t vm_id) {
+        uint32_t invalid_id = kInvalidVmId;
+        vm_id_.compare_exchange_strong(invalid_id, vm_id);
+        return vm_id_.load();
+    }
+
 private:
     magma_connection_t connection_ {};
     magma_handle_t notification_handle_{};
@@ -81,6 +96,8 @@ private:
     std::mutex allocator_mutex_;
     std::unique_ptr<SimpleAllocator> allocator_ __attribute__((__guarded_by__(allocator_mutex_)));
     InflightList inflight_list_;
+    std::atomic_uint next_fake_vm_id_ {1};
+    std::atomic_uint vm_id_ { kInvalidVmId };
 };
 
 
@@ -204,7 +221,18 @@ struct MagmaContext : public mos_linux_context {
         this->vm = nullptr;
     }
 
+    static constexpr uint64_t kInitialFlags = 0;
+
+    uint64_t GetCommandBufferFlags(uint64_t command_buffer_flags) {
+        uint64_t unset = kInitialFlags;
+        command_buffer_flags_.compare_exchange_strong(unset, command_buffer_flags);
+        return command_buffer_flags_.load();
+    }
+
     uint32_t load_balancing_count = 0;
+    uint32_t vm_id = 0;
+    bool ensure_ordering_across_engines = false;
+    std::atomic_uint64_t command_buffer_flags_ {kInitialFlags};
 };
 
 static void bufmgr_destroy(struct mos_bufmgr* mos_bufmgr)
@@ -584,10 +612,32 @@ struct mos_linux_context* mos_gem_context_create(struct mos_bufmgr *mos_bufmgr)
     return context;
 }
 
-struct mos_linux_context* mos_gem_context_create_ext(struct mos_bufmgr *bufmgr, __u32 flags)
+struct mos_linux_context *mos_gem_context_create_ext(struct mos_bufmgr *bufmgr, __u32 flags)
 {
     assert(flags == 0);
     return mos_gem_context_create(bufmgr);
+}
+
+// Creates a new context and associates with it the pseudo VM referenced by the given context.
+// Note the reference context may or may not actually be associated with that pseudo VM.
+struct mos_linux_context * mos_gem_context_create_shared(struct mos_bufmgr *bufmgr,
+    mos_linux_context* ref_context, __u32 flags)
+{
+    LOG_VERBOSE("mos_gem_context_create_shared vm_id %u flags 0x%x", ref_context->vm->vm_id, flags);
+
+    bool ensure_ordering_across_engines = flags & I915_CONTEXT_CREATE_FLAGS_SINGLE_TIMELINE;
+
+    flags ^= I915_CONTEXT_CREATE_FLAGS_SINGLE_TIMELINE;
+    assert(flags == 0);
+
+    auto context = static_cast<MagmaContext*>(mos_gem_context_create(bufmgr));
+    if (!context)
+        return nullptr;
+
+    context->vm_id = ref_context->vm->vm_id;
+    context->ensure_ordering_across_engines = ensure_ordering_across_engines;
+
+    return context;
 }
 
 void mos_gem_context_destroy(struct mos_linux_context *mos_context)
@@ -633,6 +683,31 @@ int mos_set_context_param_load_balance(struct mos_linux_context *mos_context,
     return 0;
 }
 
+struct drm_i915_gem_vm_control* mos_gem_vm_create(struct mos_bufmgr *mos_bufmgr)
+{
+    // Magma only supports one VM per connection, so for now we fake this support,
+    // assuming that contexts used for command buffer submission will only use one
+    // shared VM.
+    auto bufmgr = static_cast<MagmaBufMgr*>(mos_bufmgr);
+
+    auto vm = new drm_i915_gem_vm_control;
+
+    vm->extensions = 0;
+    vm->flags = 0;
+    vm->vm_id = bufmgr->next_fake_vm_id();
+
+    LOG_VERBOSE("mos_gem_vm_create vm_id %u", vm->vm_id);
+
+    return vm;
+}
+
+void mos_gem_vm_destroy(struct mos_bufmgr *bufmgr, struct drm_i915_gem_vm_control* vm)
+{
+    LOG_VERBOSE("mos_gem_vm_destroy vm_id %u", vm->vm_id);
+
+    delete vm;
+}
+
 int mos_bufmgr_gem_get_devid(struct mos_bufmgr *mos_bufmgr)
 {
     auto bufmgr = static_cast<MagmaBufMgr*>(mos_bufmgr);
@@ -659,13 +734,14 @@ static uint64_t get_magma_flags(MagmaContext* context, uint32_t exec_ring)
         } else {
             // For now we assume load balancing means video engine instance 0.
             assert(exec_ring == 0);
-            magma_flags |= kMagmaIntelGenCommandBufferForVideo;
+            flags |= kMagmaIntelGenCommandBufferForVideo;
         }
     } else switch (exec_ring) {
         case I915_EXEC_RENDER:
+            flags |= kMagmaIntelGenCommandBufferForRender;
             break;
         case I915_EXEC_BSD:
-            magma_flags |= kMagmaIntelGenCommandBufferForVideo;
+            flags |= kMagmaIntelGenCommandBufferForVideo;
             break;
         default:
             LOG_VERBOSE("unexpected ring 0x%x", exec_ring);
@@ -688,12 +764,30 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
 
     uint64_t magma_flags = get_magma_flags(context, flags & I915_EXEC_RING_MASK);
 
+    uint32_t vm_id = bufmgr->GetVmId(context->vm_id);
+
     LOG_VERBOSE("mos_gem_bo_context_exec2 bo %lu used %d context_id %u vm_id %u bufmgr vm_id %u "
         "num_cliprects %d DR4 %d flags 0x%x kAllowedFlags 0x%x magma_flags 0x%lx",
-        bo->id(), used, context->ctx_id, context->vm_id, bufmgr->vm_id(), num_cliprects, DR4,
+        bo->id(), used, context->ctx_id, context->vm_id, vm_id, num_cliprects, DR4,
         flags, kAllowedFlags, magma_flags);
 
-    assert((flags & ~kExpectedFlags) == 0); // only these flags
+    if (vm_id != context->vm_id) {
+        // We don't support more than one VM per connection (see mos_gem_context_create_shared)
+        LOG_VERBOSE("Incompatible VM bufmgr vm_id %u context vm_id %u", vm_id, context->vm_id);
+        assert(false);
+        return -1;
+    }
+
+    if (context->ensure_ordering_across_engines) {
+        uint64_t flags = context->GetCommandBufferFlags(magma_flags);
+        if (flags != magma_flags) {
+            // TODO(fxbug.dev) different flags means we're targetting a different engine
+            LOG_VERBOSE("Ordering across engines not implemented flags 0x%lx magma_flags 0x%lx",
+                flags, magma_flags);
+            assert(false);
+            return -1;
+        }
+    }
 
     // TODO(fxbug.78281)
     uint64_t* semaphore_ids = nullptr;
@@ -836,6 +930,7 @@ int mos_query_engines(struct mos_bufmgr *bufmgr,
             *nengine += 1;
             break;
         default:
+            LOG_VERBOSE("mos_query_engines: class %u not supported", engine_class);
             break;
     }
 
