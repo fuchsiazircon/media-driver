@@ -74,6 +74,17 @@ public:
 
     InflightList* inflight_list() { return &inflight_list_;}
 
+    uint32_t next_fake_vm_id() {
+        uint32_t id = next_fake_vm_id_.fetch_add(1);
+        // Don't support wrap around.
+        assert(id != 0);
+        return id;
+    }
+
+    uint32_t vm_id() { return vm_id_; }
+
+    void set_vm_id(uint32_t vm_id) { vm_id_ = vm_id; }
+
 private:
     magma_connection_t connection_ {};
     magma_handle_t notification_handle_{};
@@ -81,6 +92,9 @@ private:
     std::mutex allocator_mutex_;
     std::unique_ptr<SimpleAllocator> allocator_ __attribute__((__guarded_by__(allocator_mutex_)));
     InflightList inflight_list_;
+    std::atomic_uint next_fake_vm_id_ {1};
+    // TODO: needs multithread protection
+    uint32_t vm_id_{};
 };
 
 
@@ -205,6 +219,7 @@ struct MagmaContext : public mos_linux_context {
     }
 
     uint32_t load_balancing_count = 0;
+    uint32_t vm_id = 0;
 };
 
 static void bufmgr_destroy(struct mos_bufmgr* mos_bufmgr)
@@ -582,10 +597,26 @@ struct mos_linux_context* mos_gem_context_create(struct mos_bufmgr *mos_bufmgr)
     return context;
 }
 
-struct mos_linux_context* mos_gem_context_create_ext(struct mos_bufmgr *bufmgr, __u32 flags)
+struct mos_linux_context *mos_gem_context_create_ext(struct mos_bufmgr *bufmgr, __u32 flags)
 {
     assert(flags == 0);
     return mos_gem_context_create(bufmgr);
+}
+
+// Creates a new context and associates with it the VM referenced by the given context.
+// Note the given context may or may not actually be associated with that VM.
+struct mos_linux_context * mos_gem_context_create_shared(struct mos_bufmgr *bufmgr,
+    mos_linux_context* ref_context, __u32 flags)
+{
+    LOG_VERBOSE("mos_gem_context_create_shared vm_id %u flags 0x%x", ref_context->vm->vm_id, flags);
+
+    struct mos_linux_context* context = mos_gem_context_create(bufmgr);
+    if (!context)
+        return nullptr;
+
+    static_cast<MagmaContext*>(context)->vm_id = ref_context->vm->vm_id;
+
+    return context;
 }
 
 void mos_gem_context_destroy(struct mos_linux_context *mos_context)
@@ -606,7 +637,9 @@ int mos_set_context_param_load_balance(struct mos_linux_context *mos_context,
 {
     LOG_VERBOSE("mos_set_context_param_load_balance: count %u", count);
 
-    assert(count > 0);
+    // May be called with count 0 in the case mos_query_engines returns 0.
+    if (count == 0)
+        return 0;
 
     // Magma doesn't support load balancing but enabling this on Linux uses
     // I915_CONTEXT_PARAM_ENGINES which changes the meaning of the exec ring
@@ -629,6 +662,31 @@ int mos_set_context_param_load_balance(struct mos_linux_context *mos_context,
     return 0;
 }
 
+struct drm_i915_gem_vm_control* mos_gem_vm_create(struct mos_bufmgr *mos_bufmgr)
+{
+    // Magma only supports one VM per connection, so for now we fake this support,
+    // assuming that contexts used for command buffer submission will only use one
+    // shared VM.
+    auto bufmgr = static_cast<MagmaBufMgr*>(mos_bufmgr);
+
+    auto vm = new drm_i915_gem_vm_control;
+
+    vm->extensions = 0;
+    vm->flags = 0;
+    vm->vm_id = bufmgr->next_fake_vm_id();
+
+    LOG_VERBOSE("mos_gem_vm_create vm_id %u", vm->vm_id);
+
+    return vm;
+}
+
+void mos_gem_vm_destroy(struct mos_bufmgr *bufmgr, struct drm_i915_gem_vm_control* vm)
+{
+    LOG_VERBOSE("mos_gem_vm_destroy vm_id %u", vm->vm_id);
+
+    delete vm;
+}
+
 int mos_bufmgr_gem_get_devid(struct mos_bufmgr *mos_bufmgr)
 {
     auto bufmgr = static_cast<MagmaBufMgr*>(mos_bufmgr);
@@ -649,14 +707,26 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
                            unsigned int flags, int *fence) {
     constexpr uint32_t kExpectedFlags = I915_EXEC_BSD|I915_EXEC_BSD_RING1|I915_EXEC_RENDER;
 
+    assert((flags & ~kExpectedFlags) == 0); // only these flags
+
     auto context = static_cast<MagmaContext*>(mos_context);
     auto bo = static_cast<MagmaBo*>(mos_linux_bo);
     auto bufmgr = static_cast<MagmaBufMgr*>(context->bufmgr);
 
-    LOG_VERBOSE("mos_gem_bo_context_exec2 bo %lu used %d context_id %u num_cliprects %d DR4 %d flags 0x%x kExpectedFlags 0x%x",
-        bo->id(), used, context->ctx_id, num_cliprects, DR4, flags, kExpectedFlags);
+    LOG_VERBOSE("mos_gem_bo_context_exec2 bo %lu used %d context_id %u vm_id %u bufmgr vm_id %u "
+        "num_cliprects %d DR4 %d flags 0x%x kExpectedFlags 0x%x",
+        bo->id(), used, context->ctx_id, context->vm_id, bufmgr->vm_id(), num_cliprects, DR4,
+        flags, kExpectedFlags);
 
-    assert((flags & ~kExpectedFlags) == 0); // only these flags
+    if (bufmgr->vm_id() == 0) {
+        // We haven't executed any context that had a specific VM.  If this context does, that
+        // becomes the singleton VM for this connection.
+        if (context->vm_id != 0) {
+            bufmgr->set_vm_id(context->vm_id);
+        }
+    } else if (bufmgr->vm_id() != context->vm_id) {
+        LOG_VERBOSE("Incompatible VM bufmgr vm_id %u context vm_id %u", bufmgr->vm_id(), context->vm_id);
+    }
 
     // TODO(fxbug.78281)
     uint64_t* semaphore_ids = nullptr;
@@ -822,6 +892,7 @@ int mos_query_engines(struct mos_bufmgr *bufmgr,
             *nengine += 1;
             break;
         default:
+            LOG_VERBOSE("mos_query_engines: class %u not supported", engine_class);
             break;
     }
 
