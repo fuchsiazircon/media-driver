@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -147,7 +147,8 @@ CmDeviceRTBase::CmDeviceRTBase(uint32_t options):
     m_hasGpuCopyKernel(false),
     m_hasGpuInitKernel(false),
     m_kernelsLoaded(0),
-    m_preloadKernelEnabled(true)
+    m_preloadKernelEnabled(true),
+    m_queuePriority(CM_DEVICE_CREATE_PRIORITY_DEFAULT)
 {
     //Initialize the structures in the class
     MOS_ZeroMemory(&m_halMaxValues, sizeof(m_halMaxValues));
@@ -199,7 +200,7 @@ void CmDeviceRTBase::DestructCommon()
 #endif
 
     // Solve resource release dependency issue
-    // Flush Queue to make sure no task internal and connected resouces left.
+    // Flush Queue to make sure no task internal and connected resources left.
     m_criticalSectionQueue.Acquire();
     for (auto iter = m_queue.begin(); iter != m_queue.end(); iter++)
     {
@@ -347,7 +348,7 @@ void CmDeviceRTBase::DestructCommon()
     //Free DLL handle if it is there
     if (m_hJITDll)
     {
-        MOS_FreeLibrary(m_hJITDll);
+        MosUtilities::MosFreeLibrary(m_hJITDll);
     }
 }
 
@@ -1627,6 +1628,7 @@ CM_RT_API int32_t CmDeviceRTBase::CreateQueue(CmQueue* &queue)
 {
     INSERT_API_CALL_LOG(GetHalState());
     CM_QUEUE_CREATE_OPTION queueCreateOption = CM_DEFAULT_QUEUE_CREATE_OPTION;
+    queueCreateOption.IsRealTimePrioriy = m_queuePriority;
 
     // Check queue type redirect is needed.
     PCM_CONTEXT_DATA cmData = (PCM_CONTEXT_DATA)GetAccelData();
@@ -1668,17 +1670,14 @@ CM_RT_API int32_t CmDeviceRTBase::CreateQueue(CmQueue* &queue)
         queueCreateOption.QueueType = CM_QUEUE_TYPE_COMPUTE;
     }
 
-    //Limit queue reuse to RCS only for now
-    if (CM_QUEUE_TYPE_RENDER == queueCreateOption.QueueType)
+    for (auto iter = m_queue.begin(); iter != m_queue.end(); ++iter)
     {
-        for (auto iter = m_queue.begin(); iter != m_queue.end(); ++iter)
+        CM_QUEUE_TYPE queueType = (*iter)->GetQueueOption().QueueType;
+
+        if (queueType == queueCreateOption.QueueType)
         {
-            CM_QUEUE_TYPE queueType = (*iter)->GetQueueOption().QueueType;
-            if (queueType == queueCreateOption.QueueType)
-            {
-                queue = (*iter);
-                return CM_SUCCESS;
-            }
+            queue = (*iter);
+            return CM_SUCCESS;
         }
     }
 
@@ -1705,19 +1704,16 @@ CM_RT_API int32_t CmDeviceRTBase::CreateQueueEx(CmQueue* &queue,
         queueCreateOption.QueueType = CM_QUEUE_TYPE_COMPUTE;
     }
 
-    //Limit queue reuse to RCS only for now
-    if (CM_QUEUE_TYPE_RENDER == queueCreateOption.QueueType)
+    for (auto iter = m_queue.begin(); iter != m_queue.end(); ++iter)
     {
-        for (auto iter = m_queue.begin(); iter != m_queue.end(); ++iter)
-        {
-            CM_QUEUE_TYPE queueType = (*iter)->GetQueueOption().QueueType;
-            unsigned int gpuContext = (*iter)->GetQueueOption().GPUContext;
+        CM_QUEUE_TYPE queueType = (*iter)->GetQueueOption().QueueType;
+        unsigned int gpuContext = (*iter)->GetQueueOption().GPUContext;
 
-            if (queueType == queueCreateOption.QueueType && gpuContext == queueCreateOption.GPUContext)
-            {
-                queue = (*iter);
-                return CM_SUCCESS;
-            }
+        if ((queueType == queueCreateOption.QueueType && gpuContext == queueCreateOption.GPUContext) ||
+            (queueType == queueCreateOption.QueueType && queueType == CM_QUEUE_TYPE_COMPUTE))
+        {
+            queue = (*iter);
+            return CM_SUCCESS;
         }
     }
 
@@ -3596,7 +3592,7 @@ int32_t CmDeviceRTBase::FlushPrintBufferInternal(const char *filename)
     }
     else
     {
-        int err = MOS_SecureFileOpen(&streamOutFile, filename, "wb");
+        int err = MosUtilities::MosSecureFileOpen(&streamOutFile, filename, "wb");
         if (streamOutFile == nullptr)
         {
             CM_ASSERTMESSAGE("Error: Failed to open kernel print dump file.");
@@ -3985,6 +3981,11 @@ int32_t CmDeviceRTBase::CheckObjectCount()
     PCM_CONTEXT_DATA            cmData;
     PCM_HAL_STATE               cmHalState;
     cmData = (PCM_CONTEXT_DATA)GetAccelData();
+    if (nullptr == cmData)
+    {
+        // cmData is not available.
+        return result;
+    }
     cmHalState = cmData->cmHalState;
 
     // Read VerbosityLevel from RegisterKey

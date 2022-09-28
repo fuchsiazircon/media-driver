@@ -316,6 +316,43 @@ public:
             uint32_t *numAttribs);
 
     //!
+    //! \brief    Query display attributes
+    //!
+    //! \param    [in, out] attribList
+    //!           it returns the supported display attributes
+    //!
+    //!
+    //! \param    [in, out] numAttribs
+    //!           it returns the actual number of supported attributes
+    //!
+    //! \return   VAStatus
+    //!           VA_STATUS_SUCCESS if success
+    //!           VA_STATUS_ERROR_MAX_NUM_EXCEEDED if size of attribList is too small
+    //!
+    virtual VAStatus QueryDisplayAttributes(
+            VADisplayAttribute *attribList,
+            int32_t *numAttribs);
+
+    //!
+    //! \brief    Get display attributes
+    //!           returns the current attributes values in "attribList"
+    //!
+    //! \param    [in, out] attribList
+    //!           the attrib type should be filled.
+    //!           returns the supported display attributes
+    //!
+    //! \param    [in] numAttribs
+    //!           the number of supported attributes
+    //!
+    //! \return   VAStatus
+    //!           VA_STATUS_SUCCESS if success
+    //!           VA_STATUS_ERROR_MAX_NUM_EXCEEDED if size of attribList is too small
+    //!
+    virtual VAStatus GetDisplayAttributes(
+            VADisplayAttribute *attribList,
+            int32_t numAttribs);
+  
+    //!
     //! \brief    Check if the resolution is valid for a given decode codec mode
     //!
     //! \param    [in] codecMode
@@ -695,6 +732,34 @@ public:
         return VA_STATUS_SUCCESS;
     }
 
+    //! \brief Get surface drm modifier
+    //!
+    //! \param    [in] mediaSurface
+    //!           Pointer to the media surface
+    //! \param    [out] modifier
+    //!           reference of the modifier
+    //!
+    //! \return   VAStatus
+    //!           VA_STATUS_SUCCESS if success
+    //!
+    virtual VAStatus GetSurfaceModifier(DDI_MEDIA_SURFACE* mediaSurface, uint64_t &modifier);
+
+    //! \brief Set tile format according to external surface's modifier
+    //!
+    //! \param    [in] mediaSurface
+    //!           Pointer to the media surface
+    //! \param    [out] tileformat
+    //!           Reference to the tileformat
+    //! \param    [out] bMemCompEnable
+    //!           Reference to the memory compress flag
+    //! \param    [out] bMemCompRC
+    //!           Reference to the memory compress rate control
+    //!
+    //! \return   VAStatus
+    //!           VA_STATUS_SUCCESS if success
+    //!
+    virtual VAStatus SetExternalSurfaceTileFormat(DDI_MEDIA_SURFACE* mediaSurface, uint32_t &tileformat, bool &bMemCompEnable, bool &bMemCompRC);
+
 protected:
     //!
     //! \class    ProfileEntrypoint
@@ -755,6 +820,7 @@ protected:
         AVC = 0,
         HEVC,
         VP9,
+        AV1,
         Others = 0xff,
     };
 
@@ -778,9 +844,9 @@ protected:
 #endif
     static const uint16_t m_maxProfiles = 17; //!< Maximum number of supported profiles
     static const uint16_t m_maxProfileEntries = 64; //!< Maximum number of supported profile & entrypoint combinations
-    static const uint32_t m_numVpSurfaceAttr = 18; //!< Number of VP surface attributes
-    static const uint32_t m_numJpegSurfaceAttr = 7; //!< Number of JPEG surface attributes
-    static const uint32_t m_numJpegEncSurfaceAttr = 4; //!< Number of JPEG encode surface attributes
+    static const uint32_t m_numVpSurfaceAttr = 20; //!< Number of VP surface attributes
+    static const uint32_t m_numJpegSurfaceAttr = 8; //!< Number of JPEG surface attributes
+    static const uint32_t m_numJpegEncSurfaceAttr = 5; //!< Number of JPEG encode surface attributes
     static const uint16_t m_maxEntrypoints = 7; //!<  Maximum number of supported entrypoints
     static const uint32_t m_decSliceMode[2]; //!< Store 2 decode slices modes
     static const uint32_t m_decProcessMode[2]; //!< Store 2 decode process modes
@@ -1123,7 +1189,7 @@ protected:
     //!
     //! \brief    Initialize AVC Low-power encode profiles, entrypoints and attributes
     //!
-    VAStatus LoadAvcEncLpProfileEntrypoints();
+    virtual VAStatus LoadAvcEncLpProfileEntrypoints();
 
     //!
     //! \brief    Initialize MPEG2 decode profiles, entrypoints and attributes
@@ -1133,7 +1199,7 @@ protected:
     //!
     //! \brief    Initialize MPEG2 encode profiles, entrypoints and attributes
     //!
-    VAStatus LoadMpeg2EncProfileEntrypoints();
+    virtual VAStatus LoadMpeg2EncProfileEntrypoints();
 
     //!
     //! \brief    Initialize JPEG decode profiles, entrypoints and attributes
@@ -1143,7 +1209,7 @@ protected:
     //!
     //! \brief    Initialize JPEG encode profiles, entrypoints and attributes
     //!
-    VAStatus LoadJpegEncProfileEntrypoints();
+    virtual VAStatus LoadJpegEncProfileEntrypoints();
 
     //!
     //! \brief    Initialize VC1 decode profiles, entrypoints and attributes
@@ -1356,7 +1422,7 @@ protected:
     //! \return   VAStatus
     //!           VA_STATUS_SUCCESS if success
     //!
-    VAStatus CheckEncRTFormat(
+    virtual VAStatus CheckEncRTFormat(
             VAProfile profile,
             VAEntrypoint entrypoint,
             VAConfigAttrib* attrib);
@@ -1393,5 +1459,6 @@ protected:
     //!           VA_STATUS_SUCCESS if success
     //!
     VAStatus GetGeneralConfigAttrib(VAConfigAttrib* attrib);
+
 };
 #endif

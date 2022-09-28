@@ -836,16 +836,18 @@ MOS_STATUS CodechalVdencAvcStateG11::ExecuteSliceLevel()
     auto avcSeqParams = m_avcSeqParams[avcPicParams->seq_parameter_set_id];
     auto slcData = m_slcData;
 
-    // For use with the single task phase implementation
-    if (m_sliceStructCaps != CODECHAL_SLICE_STRUCT_ARBITRARYMBSLICE)
-    {
-        uint32_t numSlc = (m_frameFieldHeightInMb + m_sliceHeight - 1) / m_sliceHeight;
+    // *** Temporarily commented until ULT fully support multislice ROW mode
 
-        if (numSlc != m_numSlices)
-        {
-            return MOS_STATUS_INVALID_PARAMETER;
-        }
-    }
+    // For use with the single task phase implementation
+    //if (m_sliceStructCaps != CODECHAL_SLICE_STRUCT_ARBITRARYMBSLICE)
+    //{
+    //    uint32_t numSlc = (m_frameFieldHeightInMb + m_sliceHeight - 1) / m_sliceHeight;
+
+    //    if (numSlc != m_numSlices)
+    //    {
+    //        return MOS_STATUS_INVALID_PARAMETER;
+    //    }
+    //}
 
     bool useBatchBufferForPakSlices = false;
     if (m_singleTaskPhaseSupported  && m_singleTaskPhaseSupportedInPak)
@@ -962,27 +964,16 @@ MOS_STATUS CodechalVdencAvcStateG11::ExecuteSliceLevel()
             sliceState.dwBatchBufferForPakSlicesStartOffset = batchBufferForPakSlicesStartOffset;
         }
 
-        if (m_avcRoundingParams != nullptr && m_avcRoundingParams->bEnableCustomRoudingIntra)
-        {
-            sliceState.dwRoundingIntraValue = m_avcRoundingParams->dwRoundingIntra;
-        }
-        else
-        {
-            sliceState.dwRoundingIntraValue = 5;
-        }
-        if (m_avcRoundingParams != nullptr && m_avcRoundingParams->bEnableCustomRoudingInter)
-        {
-            sliceState.bRoundingInterEnable = true;
-            sliceState.dwRoundingValue = m_avcRoundingParams->dwRoundingInter;
-        }
-        else
-        {
-            sliceState.bRoundingInterEnable = m_roundingInterEnable;
-            CODECHAL_ENCODE_CHK_STATUS_RETURN(GetInterRounding(&sliceState));
-        }
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(SetRounding(m_avcRoundingParams, &sliceState));
 
         sliceState.oneOnOneMapping = m_oneOnOneMapping;
         CODECHAL_ENCODE_CHK_STATUS_RETURN(SendSlice(&cmdBuffer, &sliceState));
+
+        // Report slice size
+        if (m_presMetadataBuffer != nullptr)
+        {
+            CODECHAL_ENCODE_CHK_STATUS_RETURN(ReportSliceSizeMetaData(m_presMetadataBuffer, &cmdBuffer, slcCount));
+        }
 
         // Add dumps for 2nd level batch buffer
         if (sliceState.bSingleTaskPhaseSupported && !sliceState.bVdencInUse)
@@ -1115,7 +1106,7 @@ MOS_STATUS CodechalVdencAvcStateG11::ExecuteSliceLevel()
 #endif
 
     // Prepare MetaData
-    if ((m_presMetadataBuffer != nullptr) && (m_currPass == m_numPasses))
+    if (m_presMetadataBuffer != nullptr)
     {
         CODECHAL_ENCODE_CHK_STATUS_RETURN(PrepareHWMetaData(m_presMetadataBuffer, &m_pakSliceSizeStreamoutBuffer, &cmdBuffer));
     }
@@ -1462,6 +1453,7 @@ MOS_STATUS CodechalVdencAvcStateG11::SetDmemHuCBrcUpdate()
     lockFlagsReadOnly.ReadOnly = 1;
     auto initDmem              = (BrcInitDmem *)m_osInterface->pfnLockResource(
         m_osInterface, &m_resVdencBrcInitDmemBuffer[m_currRecycledBufIdx], &lockFlagsReadOnly);
+    CODECHAL_ENCODE_CHK_NULL_RETURN(initDmem);
 
     if (initDmem->INIT_AdaptiveHMEExtensionEnable_U8)
     {

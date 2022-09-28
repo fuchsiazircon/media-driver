@@ -47,6 +47,11 @@
 #include "mos_os.h"
 #include "mos_auxtable_mgr.h"
 
+#ifdef _MANUAL_SOFTLET_
+#include "ddi_media_functions.h"
+#include "media_interfaces_hwinfo.h"
+#endif
+
 #include <va/va.h>
 #include <va/va_backend.h>
 #include <va/va_backend_vpp.h>
@@ -99,7 +104,13 @@ static int32_t atrace_switch            = 0;
 #define DDI_MEDIA_VACONTEXTID_OFFSET_VP            0x40000000
 #define DDI_MEDIA_VACONTEXTID_OFFSET_MFE           0x70000000
 #define DDI_MEDIA_VACONTEXTID_OFFSET_CM            0x80000000
+#define DDI_MEDIA_VACONTEXTID_BASE                 0x90000000
 #define DDI_MEDIA_MASK_VACONTEXT_TYPE              0xF0000000
+
+#define DDI_MEDIA_SOFTLET_VACONTEXTID_DECODER_OFFSET      (DDI_MEDIA_VACONTEXTID_BASE + DDI_MEDIA_VACONTEXTID_OFFSET_DECODER)
+#define DDI_MEDIA_SOFTLET_VACONTEXTID_ENCODER_OFFSET      (DDI_MEDIA_VACONTEXTID_BASE + DDI_MEDIA_VACONTEXTID_OFFSET_ENCODER)
+#define DDI_MEDIA_SOFTLET_VACONTEXTID_CP_OFFSET           (DDI_MEDIA_VACONTEXTID_BASE + DDI_MEDIA_VACONTEXTID_OFFSET_PROT)
+#define DDI_MEDIA_SOFTLET_VACONTEXTID_VP_OFFSET           (DDI_MEDIA_VACONTEXTID_BASE + DDI_MEDIA_VACONTEXTID_OFFSET_VP)
 
 #define DDI_MEDIA_MASK_VACONTEXTID                 0x0FFFFFFF
 #define DDI_MEDIA_CONTEXT_TYPE_DECODER             1
@@ -142,6 +153,7 @@ typedef sem_t MEDIA_SEM_T, *PMEDIA_SEM_T;
 #define MEDIAAPI_EXPORT __attribute__((visibility("default")))
 
 class MediaLibvaCaps;
+class MediaLibvaCapsNext;
 
 typedef enum _DDI_MEDIA_FORMAT
 {
@@ -184,6 +196,9 @@ typedef enum _DDI_MEDIA_FORMAT
     Media_Format_Y210        ,
     Media_Format_Y216        ,
     Media_Format_AYUV        ,
+#if VA_CHECK_VERSION(1, 13, 0)
+    Media_Format_XYUV        ,
+#endif
     Media_Format_Y410        ,
     Media_Format_Y416        ,
     Media_Format_Y8          ,
@@ -317,33 +332,33 @@ typedef struct _DDI_MEDIA_SURFACE
 
 typedef struct _DDI_MEDIA_BUFFER
 {
-    uint32_t               iSize;
-    uint32_t               uiWidth;
-    uint32_t               uiHeight;
-    uint32_t               uiPitch;
-    uint32_t               uiNumElements;
-    uint32_t               uiOffset;
+    uint32_t               iSize             = 0;
+    uint32_t               uiWidth           = 0;
+    uint32_t               uiHeight          = 0;
+    uint32_t               uiPitch           = 0;
+    uint32_t               uiNumElements     = 0;
+    uint32_t               uiOffset          = 0;
     // vaBuffer type
-    uint32_t               uiType;
-    DDI_MEDIA_FORMAT       format;
-    uint32_t               uiLockedBufID;
-    uint32_t               uiLockedImageID;
-    int32_t                iRefCount;
-    uint32_t               TileType;
-    uint8_t               *pData;
-    uint32_t               bMapped;
-    MOS_LINUX_BO          *bo;
-    uint32_t               name;
-    uint32_t               uiMemtype;
-    uint32_t               uiExportcount;
-    uintptr_t              handle;
-    bool                   bPostponedBufFree;
+    uint32_t               uiType            = 0;
+    DDI_MEDIA_FORMAT       format            = Media_Format_Count;
+    uint32_t               uiLockedBufID     = 0;
+    uint32_t               uiLockedImageID   = 0;
+    int32_t                iRefCount         = 0;
+    uint32_t               TileType          = 0;
+    uint8_t               *pData             = nullptr;
+    uint32_t               bMapped           = 0;
+    MOS_LINUX_BO          *bo                = nullptr;
+    uint32_t               name              = 0;
+    uint32_t               uiMemtype         = 0;
+    uint32_t               uiExportcount     = 0;
+    uintptr_t              handle            = 0;
+    bool                   bPostponedBufFree = false;
 
-    bool                   bCFlushReq; // No LLC between CPU & GPU, requries to call CPU Flush for CPU mapped buffer
-    bool                   bUseSysGfxMem;
-    PDDI_MEDIA_SURFACE     pSurface;
-    GMM_RESOURCE_INFO     *pGmmResourceInfo; // GMM resource descriptor
-    PDDI_MEDIA_CONTEXT     pMediaCtx; // Media driver Context
+    bool                   bCFlushReq        = false; // No LLC between CPU & GPU, requries to call CPU Flush for CPU mapped buffer
+    bool                   bUseSysGfxMem     = false;
+    PDDI_MEDIA_SURFACE     pSurface          = nullptr;
+    GMM_RESOURCE_INFO     *pGmmResourceInfo  = nullptr; // GMM resource descriptor
+    PDDI_MEDIA_CONTEXT     pMediaCtx         = nullptr; // Media driver Context
 } DDI_MEDIA_BUFFER, *PDDI_MEDIA_BUFFER;
 
 typedef struct _DDI_MEDIA_SURFACE_HEAP_ELEMENT
@@ -406,7 +421,6 @@ typedef struct _DDI_X11_FUNC_TABLE
 struct DDI_MEDIA_CONTEXT
 {
     MOS_BUFMGR         *pDrmBufMgr;
-
     // handle for /dev/dri/card0
     int32_t             fd;
     int32_t             iDeviceId;
@@ -442,8 +456,6 @@ struct DDI_MEDIA_CONTEXT
     PDDI_MEDIA_HEAP     pMfeCtxHeap;
     uint32_t            uiNumMfes;
 
-    bool                cpLibWasLoaded;
-
     // display info
     uint32_t            uiDisplayWidth;
     uint32_t            uiDisplayHeight;
@@ -462,6 +474,7 @@ struct DDI_MEDIA_CONTEXT
 
     // mutexs to protect the shared resource among multiple context
     MEDIA_MUTEX_T       SurfaceMutex;
+    MEDIA_MUTEX_T       MemDecompMutex;
     MEDIA_MUTEX_T       BufferMutex;
     MEDIA_MUTEX_T       ImageMutex;
     MEDIA_MUTEX_T       DecoderMutex;
@@ -479,6 +492,9 @@ struct DDI_MEDIA_CONTEXT
 
     // Media copy data structure
     void               *pMediaCopyState;
+
+    // Perf tag
+    PERF_DATA          *perfData;
 
     // Media reset enable flag
     bool                bMediaResetEnable;
@@ -531,8 +547,6 @@ struct DDI_MEDIA_CONTEXT
 
     GMM_CLIENT_CONTEXT  *pGmmClientContext;
 
-    GmmExportEntries   GmmFuncs;
-
     // Aux Table Manager
     AuxTableMgr         *m_auxTableMgr;
 
@@ -549,7 +563,13 @@ struct DDI_MEDIA_CONTEXT
     MEDIA_MUTEX_T    PutSurfaceRenderMutex;
     MEDIA_MUTEX_T    PutSurfaceSwapBufferMutex;
 #endif
-    bool m_apoMosEnabled;
+    bool                  m_apoMosEnabled;
+#ifdef _MANUAL_SOFTLET_
+    DdiMediaFunctions     *m_compList[CompCount] = {nullptr};
+    MediaInterfacesHwInfo *m_hwInfo = nullptr;
+    MediaLibvaCapsNext    *m_capsNext = nullptr;
+    bool                  m_apoDdiEnabled = false;
+#endif
 };
 
 static __inline PDDI_MEDIA_CONTEXT DdiMedia_GetMediaContext (VADriverContextP ctx)

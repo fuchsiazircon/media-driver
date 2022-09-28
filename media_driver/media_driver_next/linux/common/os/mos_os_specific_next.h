@@ -1,3 +1,4 @@
+<<<<<<< HEAD   (b933a9 [magma] Switch to magma_map_buffer)
 /*
 * Copyright (c) 2019, Intel Corporation
 *
@@ -51,3 +52,5 @@ public:
 };
 
 #endif // __MOS_OS_SPECIFIC_NEXT_H__
+=======
+>>>>>>> BRANCH (a825be [Media Common] [VP] resource driver cache setting)

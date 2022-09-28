@@ -874,7 +874,10 @@ void CodechalVdencHevcStateG10::SetStreaminDataPerLcu(
         else
         {
             data->DW7.QpEnable = 0xf;
-            data->DW14.ForceQp_0 = data->DW14.ForceQp_1 = data->DW14.ForceQp_2 = data->DW14.ForceQp_3 = streaminParams->forceQp;
+            data->DW14.ForceQp_0 = streaminParams->forceQp[0];
+            data->DW14.ForceQp_1 = streaminParams->forceQp[1];
+            data->DW14.ForceQp_2 = streaminParams->forceQp[2];
+            data->DW14.ForceQp_3 = streaminParams->forceQp[3];
         }
     }
     else
@@ -1008,8 +1011,8 @@ MOS_STATUS CodechalVdencHevcStateG10::SetMeCurbe(bool using4xMe)
     {
         //StreamIn CURBE
         curbe.DW6.LCUSize = 1;//Only LCU64 supported by the VDEnc HW
-        // Kernel should use driver-prepared stream-in surface during ROI/ Dirty-Rect
-        curbe.DW6.InputStreamInEn = (m_hevcPicParams->NumROI || (m_hevcPicParams->NumDirtyRects > 0 && (B_TYPE == m_hevcPicParams->CodingType)));
+        // Kernel should use driver-prepared stream-in surface during ROI/ MBQP(LCUQP)/ Dirty-Rect
+        curbe.DW6.InputStreamInEn = (m_hevcPicParams->NumROI || m_encodeParams.bMbQpDataEnabled || (m_hevcPicParams->NumDirtyRects > 0 && (B_TYPE == m_hevcPicParams->CodingType)));
         curbe.DW31.NumImePredictors = m_imgStateImePredictors;
         curbe.DW31.MaxCuSize = 3;
         curbe.DW31.MaxTuSize = 3;
@@ -1275,8 +1278,8 @@ MOS_STATUS CodechalVdencHevcStateG10::SendMeSurfaces(bool using4xMe, PMOS_COMMAN
 
     if (using4xMe)
     {
-        // Send driver-prepared stream-in surface as input during ROI/ Dirty-Rect
-        if (m_hevcPicParams->NumROI || (m_hevcPicParams->NumDirtyRects > 0 && (B_TYPE == m_hevcPicParams->CodingType)))
+        // Send driver-prepared stream-in surface as input during ROI/ MBQP(LCUQP)/ Dirty-Rect
+        if (m_hevcPicParams->NumROI || m_encodeParams.bMbQpDataEnabled || (m_hevcPicParams->NumDirtyRects > 0 && (B_TYPE == m_hevcPicParams->CodingType)))
         {
             MOS_ZeroMemory(&surfaceCodecParams, sizeof(surfaceCodecParams));
             surfaceCodecParams.dwSize = MOS_BYTES_TO_DWORDS((MOS_ALIGN_CEIL(m_frameWidth, CODEC_HEVC_VDENC_LCU_WIDTH) / 32) * (MOS_ALIGN_CEIL(m_frameHeight, CODEC_HEVC_VDENC_LCU_HEIGHT) / 32) * CODECHAL_CACHELINE_SIZE);
@@ -2551,6 +2554,5 @@ CodechalVdencHevcStateG10::CodechalVdencHevcStateG10(
 
     CODECHAL_DEBUG_TOOL(
         CODECHAL_ENCODE_CHK_NULL_NO_STATUS_RETURN(m_encodeParState = MOS_New(CodechalDebugEncodeParG10, this));
-        CreateHevcPar();
     )
 }

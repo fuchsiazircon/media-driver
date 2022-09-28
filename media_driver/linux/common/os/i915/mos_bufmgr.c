@@ -1,7 +1,7 @@
 /**************************************************************************
  *
  * Copyright © 2007 Red Hat Inc.
- * Copyright © 2007-2020 Intel Corporation
+ * Copyright © 2007-2022 Intel Corporation
  * Copyright 2006 Tungsten Graphics, Inc., Bismarck, ND., USA
  * All Rights Reserved.
  *
@@ -63,6 +63,7 @@
 #include "string.h"
 
 #include "i915_drm.h"
+#include "mos_vma.h"
 
 #ifdef HAVE_VALGRIND
 #include <valgrind.h>
@@ -74,9 +75,9 @@
 
 #define memclear(s) memset(&s, 0, sizeof(s))
 
-#define MOS_DBG(...) do {                    \
-    if (bufmgr_gem->bufmgr.debug)            \
-        fprintf(stderr, __VA_ARGS__);        \
+#define MOS_DBG(...) do {                                             \
+    if (bufmgr_gem != nullptr && bufmgr_gem->bufmgr.debug)            \
+        fprintf(stderr, __VA_ARGS__);                                 \
 } while (0)
 
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
@@ -105,6 +106,8 @@
 #define IS_915(devid)        ((devid) == PCI_CHIP_I915_G || \
                  (devid) == PCI_CHIP_E7221_G || \
                  (devid) == PCI_CHIP_I915_GM)
+
+#define INITIAL_SOFTPIN_TARGET_COUNT  1024
 
 struct mos_gem_bo_bucket {
     drmMMListHead head;
@@ -149,6 +152,9 @@ struct mos_bufmgr_gem {
     unsigned int no_exec : 1;
     unsigned int has_vebox : 1;
     unsigned int has_ext_mmap : 1;
+    unsigned int has_fence_reg : 1;
+    unsigned int has_lmem : 1;
+    unsigned int has_mmap_offset : 1;
     bool fenced_relocs;
 
     struct {
@@ -157,8 +163,9 @@ struct mos_bufmgr_gem {
     } userptr_active;
 
     // manage address for softpin buffer object
-    uint64_t head_offset;
+    mos_vma_heap vma_heap[MEMZONE_COUNT];
     bool use_softpin;
+    bool softpin_va1Malign;
 } mos_bufmgr_gem;
 
 #define DRM_INTEL_RELOC_FENCE (1<<0)
@@ -216,7 +223,7 @@ struct mos_bo_gem {
     /** Number softpinned BOs that are referenced by this buffer */
     int softpin_target_count;
     /** Maximum amount of softpinned BOs that are referenced by this buffer */
-    int softpin_target_size;
+    int max_softpin_target_count;
 
     /** Mapped address for the buffer, saved across map/unmap cycles */
     void *mem_virtual;
@@ -290,6 +297,11 @@ struct mos_bo_gem {
     */
     bool exec_async;
 
+    /*
+    * Whether to remove the dependency of this bo in exebuf.
+    */
+    bool exec_capture;
+
     /**
      * Size in bytes of this buffer and its relocation descendents.
      *
@@ -312,6 +324,27 @@ struct mos_bo_gem {
      *
      */
     uint64_t pad_to_size;
+
+    /**
+     * Memory Type on created the surfaces for local/system memory
+     */
+    int mem_region;
+};
+
+struct mos_exec_info {
+    /* save all exec2_objects for res*/
+    struct drm_i915_gem_exec_object2* obj;
+    /* save batch buffer*/
+    struct drm_i915_gem_exec_object2* batch_obj;
+    /* save previous ptr to void mem leak when free*/
+    struct drm_i915_gem_exec_object2* pSavePreviousExec2Objects;
+    /*bo resource count*/
+    uint32_t obj_count;
+    /*batch buffer bo count*/
+    uint32_t batch_count;
+    /*remain size of 'obj'*/
+    uint32_t obj_remain_size;
+#define      OBJ512_SIZE    512
 };
 
 static unsigned int
@@ -323,6 +356,10 @@ mos_gem_compute_batch_space(struct mos_linux_bo ** bo_array, int count);
 static int
 mos_gem_bo_get_tiling(struct mos_linux_bo *bo, uint32_t * tiling_mode,
                 uint32_t * swizzle_mode);
+
+static int
+mos_gem_bo_check_mem_region_internal(struct mos_linux_bo *bo,
+                     int mem_type);
 
 static int
 mos_gem_bo_set_tiling_internal(struct mos_linux_bo *bo,
@@ -537,6 +574,8 @@ mos_add_validate_buffer2(struct mos_linux_bo *bo, int need_fence)
         flags |= EXEC_OBJECT_PINNED;
     if (bo_gem->exec_async)
         flags |= EXEC_OBJECT_ASYNC;
+    if (bo_gem->exec_capture)
+        flags |= EXEC_OBJECT_CAPTURE;
 
     if (bo_gem->validate_index != -1) {
         bufmgr_gem->exec2_objects[bo_gem->validate_index].flags |= flags;
@@ -820,6 +859,126 @@ mos_gem_bo_cache_purge_bucket(struct mos_bufmgr_gem *bufmgr_gem,
     }
 }
 
+static int
+mos_gem_query_items(int fd, struct drm_i915_query_item *items, uint32_t n_items)
+{
+    struct drm_i915_query q;
+
+    memclear(q);
+    q.num_items = n_items;
+    q.items_ptr = (uintptr_t)items;
+
+    return drmIoctl(fd, DRM_IOCTL_I915_QUERY, &q);
+}
+
+/**
+ * query mechanism for memory regions.
+ */
+static struct drm_i915_query_memory_regions *mos_gem_get_query_memory_regions(int fd)
+{
+    int ret;
+    struct drm_i915_query_item item;
+    struct drm_i915_query_memory_regions *query_info;
+
+    memclear(item);
+    item.query_id = DRM_I915_QUERY_MEMORY_REGIONS;
+    ret = mos_gem_query_items(fd, &item, 1);
+    if (ret != 0 || item.length <= 0)
+        return NULL;
+
+    query_info = (drm_i915_query_memory_regions*)calloc(1, item.length);
+
+    item.data_ptr = (uintptr_t)query_info;
+    ret = mos_gem_query_items(fd, &item, 1);
+    if (ret != 0) {
+        free(query_info);
+        return NULL;
+    }
+
+    return query_info;
+}
+
+/**
+ * check how many lmem regions are available on device.
+ */
+static uint8_t mos_gem_get_lmem_region_count(int fd)
+{
+    struct drm_i915_query_memory_regions *query_info;
+    uint8_t num_regions = 0;
+    uint8_t lmem_regions = 0;
+
+    query_info = mos_gem_get_query_memory_regions(fd);
+
+    if(query_info)
+    {
+        num_regions = query_info->num_regions;
+
+        for (int i = 0; i < num_regions; i++) {
+            if (query_info->regions[i].region.memory_class == I915_MEMORY_CLASS_DEVICE)
+            {
+                lmem_regions += 1;
+            }
+        }
+        free(query_info);
+    }
+
+    return lmem_regions;
+}
+
+/**
+ * check if lmem is available on device.
+ */
+static bool mos_gem_has_lmem(int fd)
+{
+    return mos_gem_get_lmem_region_count(fd) > 0;
+}
+
+static enum mos_memory_zone
+mos_gem_bo_memzone_for_address(uint64_t address)
+{
+    if (address >= MEMZONE_DEVICE_START)
+        return MEMZONE_DEVICE;
+    else 
+        return MEMZONE_SYS;
+}
+
+/**
+ * Allocate a section of virtual memory for a buffer, assigning an address.
+ */
+static uint64_t
+mos_gem_bo_vma_alloc(struct mos_bufmgr *bufmgr,
+          enum mos_memory_zone memzone,
+          uint64_t size,
+          uint64_t alignment)
+{
+    CHK_CONDITION(bufmgr == nullptr, "nullptr bufmgr.\n", 0);
+    struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bufmgr;
+    /* Force alignment to be some number of pages */
+    alignment = ALIGN(alignment, PAGE_SIZE);
+
+    uint64_t addr = mos_vma_heap_alloc(&bufmgr_gem->vma_heap[memzone], size, alignment);
+
+    // currently only support 48bit range address
+    CHK_CONDITION((addr >> 48ull) != 0, "invalid address, over 48bit range.\n", 0);
+    CHK_CONDITION((addr >> (memzone == MEMZONE_SYS ? 40ull : 41ull)) != 0, "invalid address, over memory zone range.\n", 0);
+    CHK_CONDITION((addr % alignment) != 0, "invalid address, not meet aligment requirement.\n", 0);
+
+    return addr;
+}
+
+static void
+mos_gem_bo_vma_free(struct mos_bufmgr *bufmgr,
+         uint64_t address,
+         uint64_t size)
+{
+    CHK_CONDITION(bufmgr == nullptr, "nullptr bufmgr.\n", );
+    struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bufmgr;
+
+    CHK_CONDITION(address == 0ull, "invalid address.\n", );
+    enum mos_memory_zone memzone = mos_gem_bo_memzone_for_address(address);
+    mos_vma_heap_free(&bufmgr_gem->vma_heap[memzone], address, size);
+}
+
 drm_export struct mos_linux_bo *
 mos_gem_bo_alloc_internal(struct mos_bufmgr *bufmgr,
                 const char *name,
@@ -903,27 +1062,58 @@ retry:
                 mos_gem_bo_free(&bo_gem->bo);
                 goto retry;
             }
+            if (bufmgr_gem->has_lmem && mos_gem_bo_check_mem_region_internal(&bo_gem->bo, mem_type)) {
+                mos_gem_bo_free(&bo_gem->bo);
+                goto retry;
+            }
         }
     }
     pthread_mutex_unlock(&bufmgr_gem->lock);
 
     if (!alloc_from_cache) {
-        struct drm_i915_gem_create create;
 
         bo_gem = (struct mos_bo_gem *)calloc(1, sizeof(*bo_gem));
         if (!bo_gem)
             return nullptr;
 
         bo_gem->bo.size = bo_size;
+        bo_gem->mem_region = I915_MEMORY_CLASS_SYSTEM;
 
-        memclear(create);
-        create.size = bo_size;
+        if(bufmgr_gem->has_lmem &&
+            (mem_type == MOS_MEMPOOL_VIDEOMEMORY || mem_type == MOS_MEMPOOL_DEVICEMEMORY)) {
+            struct drm_i915_gem_memory_class_instance mem_region;
+            memclear(mem_region);
+            mem_region.memory_class = I915_MEMORY_CLASS_DEVICE;
+            mem_region.memory_instance = 0;
 
-        ret = drmIoctl(bufmgr_gem->fd,
+            struct drm_i915_gem_create_ext_memory_regions regions;
+            memclear(regions);
+            regions.base.name = I915_GEM_CREATE_EXT_MEMORY_REGIONS;
+            regions.num_regions = 1;
+            regions.regions = (uintptr_t)(&mem_region);
+
+            struct drm_i915_gem_create_ext create;
+            memclear(create);
+            create.size = bo_size;
+            create.extensions = (uintptr_t)(&regions);
+
+            ret = drmIoctl(bufmgr_gem->fd,
+                    DRM_IOCTL_I915_GEM_CREATE_EXT,
+                    &create);
+            bo_gem->gem_handle = create.handle;
+            bo_gem->bo.handle = bo_gem->gem_handle;
+            bo_gem->mem_region = I915_MEMORY_CLASS_DEVICE;
+        }
+        else {
+            struct drm_i915_gem_create create;
+            memclear(create);
+            create.size = bo_size;
+            ret = drmIoctl(bufmgr_gem->fd,
                    DRM_IOCTL_I915_GEM_CREATE,
                    &create);
-        bo_gem->gem_handle = create.handle;
-        bo_gem->bo.handle = bo_gem->gem_handle;
+            bo_gem->gem_handle = create.handle;
+            bo_gem->bo.handle = bo_gem->gem_handle;
+        }
         if (ret != 0) {
             free(bo_gem);
             return nullptr;
@@ -1113,6 +1303,11 @@ mos_gem_bo_alloc_userptr(struct mos_bufmgr *bufmgr,
 
     mos_bo_gem_set_in_aperture_size(bufmgr_gem, bo_gem, 0);
 
+    if (bufmgr_gem->use_softpin)
+    {
+        mos_bo_set_softpin(&bo_gem->bo);
+    }
+
     MOS_DBG("bo_create_userptr: "
         "ptr %p buf %d (%s) size %ldb, stride 0x%x, tile mode %d\n",
         addr, bo_gem->gem_handle, bo_gem->name,
@@ -1271,14 +1466,16 @@ mos_bo_gem_create_from_name(struct mos_bufmgr *bufmgr,
     bo_gem->use_48b_address_range = bufmgr_gem->bufmgr.bo_use_48b_address_range ? true : false;
 
     memclear(get_tiling);
-    get_tiling.handle = bo_gem->gem_handle;
-    ret = drmIoctl(bufmgr_gem->fd,
+    if (bufmgr_gem->has_fence_reg) {
+        get_tiling.handle = bo_gem->gem_handle;
+        ret = drmIoctl(bufmgr_gem->fd,
                DRM_IOCTL_I915_GEM_GET_TILING,
                &get_tiling);
-    if (ret != 0) {
-        mos_gem_bo_unreference(&bo_gem->bo);
-        pthread_mutex_unlock(&bufmgr_gem->lock);
-        return nullptr;
+        if (ret != 0) {
+            mos_gem_bo_unreference(&bo_gem->bo);
+            pthread_mutex_unlock(&bufmgr_gem->lock);
+            return nullptr;
+        }
     }
     bo_gem->tiling_mode = get_tiling.tiling_mode;
     bo_gem->swizzle_mode = get_tiling.swizzle_mode;
@@ -1288,6 +1485,12 @@ mos_bo_gem_create_from_name(struct mos_bufmgr *bufmgr,
 
     DRMLISTADDTAIL(&bo_gem->name_list, &bufmgr_gem->named);
     pthread_mutex_unlock(&bufmgr_gem->lock);
+
+    if (bufmgr_gem->use_softpin)
+    {
+        mos_bo_set_softpin(&bo_gem->bo);
+    }
+
     MOS_DBG("bo_create_from_handle: %d (%s)\n", handle, bo_gem->name);
 
     return &bo_gem->bo;
@@ -1296,10 +1499,16 @@ mos_bo_gem_create_from_name(struct mos_bufmgr *bufmgr,
 drm_export void
 mos_gem_bo_free(struct mos_linux_bo *bo)
 {
-    struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bo->bufmgr;
+    struct mos_bufmgr_gem *bufmgr_gem = nullptr;
     struct mos_bo_gem *bo_gem = (struct mos_bo_gem *) bo;
     struct drm_gem_close close;
     int ret;
+
+    CHK_CONDITION(bo_gem == nullptr, "bo_gem == nullptr\n", );
+
+    bufmgr_gem = (struct mos_bufmgr_gem *) bo->bufmgr;
+
+    CHK_CONDITION(bufmgr_gem == nullptr, "bufmgr_gem == nullptr\n", );
 
     if (bo_gem->mem_virtual) {
         VG(VALGRIND_FREELIKE_BLOCK(bo_gem->mem_virtual, 0));
@@ -1313,6 +1522,11 @@ mos_gem_bo_free(struct mos_linux_bo *bo)
         drm_munmap(bo_gem->mem_wc_virtual, bo_gem->bo.size);
     }
 
+    if(bufmgr_gem->bufmgr.bo_wait_rendering)
+    {
+        bufmgr_gem->bufmgr.bo_wait_rendering(bo);
+    }
+
     /* Close this object */
     memclear(close);
     close.handle = bo_gem->gem_handle;
@@ -1320,6 +1534,12 @@ mos_gem_bo_free(struct mos_linux_bo *bo)
     if (ret != 0) {
         MOS_DBG("DRM_IOCTL_GEM_CLOSE %d failed (%s): %s\n",
             bo_gem->gem_handle, bo_gem->name, strerror(errno));
+    }
+
+    if (bufmgr_gem->use_softpin)
+    {
+        /* Return the VMA for reuse */
+        mos_gem_bo_vma_free(bo->bufmgr, bo->offset64, bo->size);
     }
 
     free(bo);
@@ -1412,7 +1632,7 @@ mos_gem_bo_unreference_final(struct mos_linux_bo *bo, time_t time)
     if (bo_gem->softpin_target) {
         free(bo_gem->softpin_target);
         bo_gem->softpin_target = nullptr;
-        bo_gem->softpin_target_size = 0;
+        bo_gem->max_softpin_target_count = 0;
     }
 
     /* Clear any left-over mappings */
@@ -1488,7 +1708,48 @@ map_wc(struct mos_linux_bo *bo)
         return -EINVAL;
 
     /* Get a mapping of the buffer if we haven't before. */
-    if (bo_gem->mem_wc_virtual == nullptr) {
+    if (bo_gem->mem_wc_virtual == nullptr && bufmgr_gem->has_mmap_offset) {
+        struct drm_i915_gem_mmap_offset mmap_arg;
+
+        MOS_DBG("bo_map_wc: mmap_offset %d (%s), map_count=%d\n",
+            bo_gem->gem_handle, bo_gem->name, bo_gem->map_count);
+
+        memclear(mmap_arg);
+        mmap_arg.handle = bo_gem->gem_handle;
+        /* To indicate the uncached virtual mapping to KMD */
+        if (bufmgr_gem->has_lmem)
+        {
+            mmap_arg.flags = I915_MMAP_OFFSET_FIXED;
+        }
+        else
+        {
+           mmap_arg.flags = I915_MMAP_OFFSET_WC;
+        }
+        ret = drmIoctl(bufmgr_gem->fd,
+                   DRM_IOCTL_I915_GEM_MMAP_OFFSET,
+                   &mmap_arg);
+        if (ret != 0) {
+            ret = -errno;
+            MOS_DBG("%s:%d: Error mapping buffer %d (%s): %s .\n",
+                __FILE__, __LINE__, bo_gem->gem_handle,
+                bo_gem->name, strerror(errno));
+            return ret;
+        }
+
+        /* and mmap it */
+        bo_gem->mem_wc_virtual = drm_mmap(0, bo->size, PROT_READ | PROT_WRITE,
+                           MAP_SHARED, bufmgr_gem->fd,
+                           mmap_arg.offset);
+        if (bo_gem->mem_wc_virtual == MAP_FAILED) {
+            bo_gem->mem_wc_virtual = nullptr;
+            ret = -errno;
+            MOS_DBG("%s:%d: Error mapping buffer %d (%s): %s .\n",
+                __FILE__, __LINE__,
+                bo_gem->gem_handle, bo_gem->name,
+                strerror(errno));
+        }
+    }
+    else if (bo_gem->mem_wc_virtual == nullptr) {
         struct drm_i915_gem_mmap mmap_arg;
 
         MOS_DBG("bo_map_wc: mmap %d (%s), map_count=%d\n",
@@ -1530,6 +1791,7 @@ mos_gem_bo_map_wc(struct mos_linux_bo *bo) {
     struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bo->bufmgr;
     struct mos_bo_gem *bo_gem = (struct mos_bo_gem *) bo;
     struct drm_i915_gem_set_domain set_domain;
+    struct drm_i915_gem_wait wait;
     int ret;
 
     pthread_mutex_lock(&bufmgr_gem->lock);
@@ -1540,26 +1802,39 @@ mos_gem_bo_map_wc(struct mos_linux_bo *bo) {
         return ret;
     }
 
-    /* Now move it to the GTT domain so that the GPU and CPU
-     * caches are flushed and the GPU isn't actively using the
-     * buffer.
-     *
-     * The domain change is done even for the objects which
-     * are not bounded. For them first the pages are acquired,
-     * before the domain change.
-     */
-    memclear(set_domain);
-    set_domain.handle = bo_gem->gem_handle;
-    set_domain.read_domains = I915_GEM_DOMAIN_GTT;
-    set_domain.write_domain = I915_GEM_DOMAIN_GTT;
-    ret = drmIoctl(bufmgr_gem->fd,
+    if (bufmgr_gem->has_lmem) {
+        assert(bufmgr_gem->has_wait_timeout);
+        memclear(wait);
+        wait.bo_handle = bo_gem->gem_handle;
+        wait.timeout_ns = -1; // infinite wait
+        ret = drmIoctl(bufmgr_gem->fd, DRM_IOCTL_I915_GEM_WAIT, &wait);
+        if (ret == -1) {
+            MOS_DBG("%s:%d: DRM_IOCTL_I915_GEM_WAIT failed (%d)\n",
+                __FILE__, __LINE__, errno);
+        }
+    } else {
+        /* Now move it to the GTT domain so that the GPU and CPU
+         * caches are flushed and the GPU isn't actively using the
+         * buffer.
+         *
+         * The domain change is done even for the objects which
+         * are not bounded. For them first the pages are acquired,
+         * before the domain change.
+         */
+        memclear(set_domain);
+        set_domain.handle = bo_gem->gem_handle;
+        set_domain.read_domains = I915_GEM_DOMAIN_GTT;
+        set_domain.write_domain = I915_GEM_DOMAIN_GTT;
+        ret = drmIoctl(bufmgr_gem->fd,
                DRM_IOCTL_I915_GEM_SET_DOMAIN,
                &set_domain);
-    if (ret != 0) {
-        MOS_DBG("%s:%d: Error setting domain %d: %s\n",
-            __FILE__, __LINE__, bo_gem->gem_handle,
-            strerror(errno));
+        if (ret != 0) {
+            MOS_DBG("%s:%d: Error setting domain %d: %s\n",
+                __FILE__, __LINE__, bo_gem->gem_handle,
+                strerror(errno));
+        }
     }
+
     mos_gem_bo_mark_mmaps_incoherent(bo);
     VG(VALGRIND_MAKE_MEM_DEFINED(bo_gem->mem_wc_virtual, bo->size));
     pthread_mutex_unlock(&bufmgr_gem->lock);
@@ -1592,7 +1867,6 @@ drm_export int mos_gem_bo_map(struct mos_linux_bo *bo, int write_enable)
 {
     struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bo->bufmgr;
     struct mos_bo_gem *bo_gem = (struct mos_bo_gem *) bo;
-    struct drm_i915_gem_set_domain set_domain;
     int ret;
 
     if (bo_gem->is_userptr) {
@@ -1607,28 +1881,102 @@ drm_export int mos_gem_bo_map(struct mos_linux_bo *bo, int write_enable)
 
     pthread_mutex_lock(&bufmgr_gem->lock);
 
-    if (!bo_gem->mem_virtual) {
-        struct drm_i915_gem_mmap mmap_arg;
+    if (bufmgr_gem->has_mmap_offset) {
+        struct drm_i915_gem_wait wait;
 
-        MOS_DBG("bo_map: %d (%s), map_count=%d\n",
-            bo_gem->gem_handle, bo_gem->name, bo_gem->map_count);
+        if (!bo_gem->mem_virtual) {
+            struct drm_i915_gem_mmap_offset mmap_arg;
 
-        memclear(mmap_arg);
-        mmap_arg.handle = bo_gem->gem_handle;
-        mmap_arg.size = bo->size;
-        ret = drmIoctl(bufmgr_gem->fd,
-                   DRM_IOCTL_I915_GEM_MMAP,
+            MOS_DBG("bo_map: %d (%s), map_count=%d\n",
+                bo_gem->gem_handle, bo_gem->name, bo_gem->map_count);
+
+            memclear(mmap_arg);
+            mmap_arg.handle = bo_gem->gem_handle;
+            if (bufmgr_gem->has_lmem)
+            {
+                mmap_arg.flags = I915_MMAP_OFFSET_FIXED;
+            }
+            else
+            {
+               mmap_arg.flags = I915_MMAP_OFFSET_WB;
+            }
+            ret = drmIoctl(bufmgr_gem->fd,
+                   DRM_IOCTL_I915_GEM_MMAP_OFFSET,
                    &mmap_arg);
-        if (ret != 0) {
-            ret = -errno;
-            MOS_DBG("%s:%d: Error mapping buffer %d (%s): %s .\n",
-                __FILE__, __LINE__, bo_gem->gem_handle,
-                bo_gem->name, strerror(errno));
-            pthread_mutex_unlock(&bufmgr_gem->lock);
-            return ret;
+            if (ret != 0) {
+                ret = -errno;
+                MOS_DBG("%s:%d: Error mapping buffer %d (%s): %s .\n",
+                    __FILE__, __LINE__, bo_gem->gem_handle,
+                    bo_gem->name, strerror(errno));
+                pthread_mutex_unlock(&bufmgr_gem->lock);
+                return ret;
+            }
+
+            /* and mmap it */
+            bo_gem->mem_virtual = drm_mmap(0, bo->size, PROT_READ | PROT_WRITE,
+                MAP_SHARED, bufmgr_gem->fd,
+                mmap_arg.offset);
+            if (bo_gem->mem_virtual == MAP_FAILED) {
+                bo_gem->mem_virtual = nullptr;
+                ret = -errno;
+                MOS_DBG("%s:%d: Error mapping buffer %d (%s): %s .\n",
+                    __FILE__, __LINE__,
+                    bo_gem->gem_handle, bo_gem->name,
+                    strerror(errno));
+            }
         }
-        VG(VALGRIND_MALLOCLIKE_BLOCK(mmap_arg.addr_ptr, mmap_arg.size, 0, 1));
-        bo_gem->mem_virtual = (void *)(uintptr_t) mmap_arg.addr_ptr;
+
+        assert(bufmgr_gem->has_wait_timeout);
+        memclear(wait);
+        wait.bo_handle = bo_gem->gem_handle;
+        wait.timeout_ns = -1; // infinite wait
+        ret = drmIoctl(bufmgr_gem->fd, DRM_IOCTL_I915_GEM_WAIT, &wait);
+        if (ret == -1) {
+            MOS_DBG("%s:%d: DRM_IOCTL_I915_GEM_WAIT failed (%d)\n",
+                __FILE__, __LINE__, errno);
+        }
+    } else { /*!has_mmap_offset*/
+        struct drm_i915_gem_set_domain set_domain;
+
+        if (!bo_gem->mem_virtual) {
+            struct drm_i915_gem_mmap mmap_arg;
+
+            MOS_DBG("bo_map: %d (%s), map_count=%d\n",
+                bo_gem->gem_handle, bo_gem->name, bo_gem->map_count);
+
+            memclear(mmap_arg);
+            mmap_arg.handle = bo_gem->gem_handle;
+            mmap_arg.size = bo->size;
+            ret = drmIoctl(bufmgr_gem->fd,
+                DRM_IOCTL_I915_GEM_MMAP,
+                &mmap_arg);
+            if (ret != 0) {
+                ret = -errno;
+                MOS_DBG("%s:%d: Error mapping buffer %d (%s): %s .\n",
+                    __FILE__, __LINE__, bo_gem->gem_handle,
+                    bo_gem->name, strerror(errno));
+                pthread_mutex_unlock(&bufmgr_gem->lock);
+                return ret;
+            }
+            VG(VALGRIND_MALLOCLIKE_BLOCK(mmap_arg.addr_ptr, mmap_arg.size, 0, 1));
+            bo_gem->mem_virtual = (void *)(uintptr_t) mmap_arg.addr_ptr;
+        }
+
+        memclear(set_domain);
+        set_domain.handle = bo_gem->gem_handle;
+        set_domain.read_domains = I915_GEM_DOMAIN_CPU;
+        if (write_enable)
+            set_domain.write_domain = I915_GEM_DOMAIN_CPU;
+        else
+            set_domain.write_domain = 0;
+        ret = drmIoctl(bufmgr_gem->fd,
+            DRM_IOCTL_I915_GEM_SET_DOMAIN,
+            &set_domain);
+        if (ret != 0) {
+            MOS_DBG("%s:%d: Error setting to CPU domain %d: %s\n",
+            __FILE__, __LINE__, bo_gem->gem_handle,
+            strerror(errno));
+        }
     }
     MOS_DBG("bo_map: %d (%s) -> %p\n", bo_gem->gem_handle, bo_gem->name,
         bo_gem->mem_virtual);
@@ -1637,22 +1985,6 @@ drm_export int mos_gem_bo_map(struct mos_linux_bo *bo, int write_enable)
 #else
     bo->virtual = bo_gem->mem_virtual;
 #endif
-
-    memclear(set_domain);
-    set_domain.handle = bo_gem->gem_handle;
-    set_domain.read_domains = I915_GEM_DOMAIN_CPU;
-    if (write_enable)
-        set_domain.write_domain = I915_GEM_DOMAIN_CPU;
-    else
-        set_domain.write_domain = 0;
-    ret = drmIoctl(bufmgr_gem->fd,
-               DRM_IOCTL_I915_GEM_SET_DOMAIN,
-               &set_domain);
-    if (ret != 0) {
-        MOS_DBG("%s:%d: Error setting to CPU domain %d: %s\n",
-            __FILE__, __LINE__, bo_gem->gem_handle,
-            strerror(errno));
-    }
 
     if (write_enable)
         bo_gem->mapped_cpu_write = true;
@@ -1676,18 +2008,39 @@ map_gtt(struct mos_linux_bo *bo)
 
     /* Get a mapping of the buffer if we haven't before. */
     if (bo_gem->gtt_virtual == nullptr) {
-        struct drm_i915_gem_mmap_gtt mmap_arg;
+        __u64 offset = 0;
+        if (bufmgr_gem->has_lmem) {
+            struct drm_i915_gem_mmap_offset mmap_arg;
 
-        MOS_DBG("bo_map_gtt: mmap %d (%s), map_count=%d\n",
-            bo_gem->gem_handle, bo_gem->name, bo_gem->map_count);
+            MOS_DBG("map_gtt: mmap_offset %d (%s), map_count=%d\n",
+                bo_gem->gem_handle, bo_gem->name, bo_gem->map_count);
 
-        memclear(mmap_arg);
-        mmap_arg.handle = bo_gem->gem_handle;
+            memclear(mmap_arg);
+            mmap_arg.handle = bo_gem->gem_handle;
+            mmap_arg.flags = I915_MMAP_OFFSET_FIXED;
 
-        /* Get the fake offset back... */
-        ret = drmIoctl(bufmgr_gem->fd,
+            /* Get the fake offset back... */
+            ret = drmIoctl(bufmgr_gem->fd,
+                       DRM_IOCTL_I915_GEM_MMAP_OFFSET,
+                       &mmap_arg);
+            offset = mmap_arg.offset;
+        }
+        else
+        {
+            struct drm_i915_gem_mmap_gtt mmap_arg;
+
+            MOS_DBG("bo_map_gtt: mmap %d (%s), map_count=%d\n",
+                bo_gem->gem_handle, bo_gem->name, bo_gem->map_count);
+
+            memclear(mmap_arg);
+            mmap_arg.handle = bo_gem->gem_handle;
+
+           /* Get the fake offset back... */
+            ret = drmIoctl(bufmgr_gem->fd,
                    DRM_IOCTL_I915_GEM_MMAP_GTT,
                    &mmap_arg);
+            offset = mmap_arg.offset;
+        }
         if (ret != 0) {
             ret = -errno;
             MOS_DBG("%s:%d: Error preparing buffer map %d (%s): %s .\n",
@@ -1700,7 +2053,7 @@ map_gtt(struct mos_linux_bo *bo)
         /* and mmap it */
         bo_gem->gtt_virtual = drm_mmap(0, bo->size, PROT_READ | PROT_WRITE,
                            MAP_SHARED, bufmgr_gem->fd,
-                           mmap_arg.offset);
+                           offset);
         if (bo_gem->gtt_virtual == MAP_FAILED) {
             bo_gem->gtt_virtual = nullptr;
             ret = -errno;
@@ -1729,6 +2082,7 @@ mos_gem_bo_map_gtt(struct mos_linux_bo *bo)
     struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bo->bufmgr;
     struct mos_bo_gem *bo_gem = (struct mos_bo_gem *) bo;
     struct drm_i915_gem_set_domain set_domain;
+    struct drm_i915_gem_wait wait;
     int ret;
 
     pthread_mutex_lock(&bufmgr_gem->lock);
@@ -1739,28 +2093,39 @@ mos_gem_bo_map_gtt(struct mos_linux_bo *bo)
         return ret;
     }
 
-    /* Now move it to the GTT domain so that the GPU and CPU
-     * caches are flushed and the GPU isn't actively using the
-     * buffer.
-     *
-     * The pagefault handler does this domain change for us when
-     * it has unbound the BO from the GTT, but it's up to us to
-     * tell it when we're about to use things if we had done
-     * rendering and it still happens to be bound to the GTT.
-     */
-    memclear(set_domain);
-    set_domain.handle = bo_gem->gem_handle;
-    set_domain.read_domains = I915_GEM_DOMAIN_GTT;
-    set_domain.write_domain = I915_GEM_DOMAIN_GTT;
-    ret = drmIoctl(bufmgr_gem->fd,
+    if (bufmgr_gem->has_lmem) {
+        assert(bufmgr_gem->has_wait_timeout);
+        memclear(wait);
+        wait.bo_handle = bo_gem->gem_handle;
+        wait.timeout_ns = -1; // infinite wait
+        ret = drmIoctl(bufmgr_gem->fd, DRM_IOCTL_I915_GEM_WAIT, &wait);
+        if (ret == -1) {
+            MOS_DBG("%s:%d: DRM_IOCTL_I915_GEM_WAIT failed (%d)\n",
+                __FILE__, __LINE__, errno);
+        }
+    } else {
+        /* Now move it to the GTT domain so that the GPU and CPU
+         * caches are flushed and the GPU isn't actively using the
+         * buffer.
+         *
+         * The pagefault handler does this domain change for us when
+         * it has unbound the BO from the GTT, but it's up to us to
+         * tell it when we're about to use things if we had done
+         * rendering and it still happens to be bound to the GTT.
+         */
+        memclear(set_domain);
+        set_domain.handle = bo_gem->gem_handle;
+        set_domain.read_domains = I915_GEM_DOMAIN_GTT;
+        set_domain.write_domain = I915_GEM_DOMAIN_GTT;
+        ret = drmIoctl(bufmgr_gem->fd,
                DRM_IOCTL_I915_GEM_SET_DOMAIN,
                &set_domain);
-    if (ret != 0) {
-        MOS_DBG("%s:%d: Error setting domain %d: %s\n",
-            __FILE__, __LINE__, bo_gem->gem_handle,
-            strerror(errno));
+        if (ret != 0) {
+            MOS_DBG("%s:%d: Error setting domain %d: %s\n",
+                __FILE__, __LINE__, bo_gem->gem_handle,
+                strerror(errno));
+        }
     }
-
     mos_gem_bo_mark_mmaps_incoherent(bo);
     VG(VALGRIND_MAKE_MEM_DEFINED(bo_gem->gtt_virtual, bo->size));
     pthread_mutex_unlock(&bufmgr_gem->lock);
@@ -1889,16 +2254,32 @@ mos_gem_bo_unmap_gtt(struct mos_linux_bo *bo)
 int mos_gem_bo_get_fake_offset(struct mos_linux_bo *bo)
 {
     int ret;
-    struct drm_i915_gem_mmap_gtt mmap_arg;
+    __u64  offset = 0;
     struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bo->bufmgr;
     struct mos_bo_gem *bo_gem = (struct mos_bo_gem *) bo;
 
-    memclear(mmap_arg);
-    mmap_arg.handle = bo_gem->gem_handle;
+    if (bufmgr_gem->has_lmem) {
+        struct drm_i915_gem_mmap_offset mmap_arg;
 
-    ret = drmIoctl(bufmgr_gem->fd,
-            DRM_IOCTL_I915_GEM_MMAP_GTT,
-            &mmap_arg);
+        memclear(mmap_arg);
+        mmap_arg.handle = bo_gem->gem_handle;
+        mmap_arg.flags = I915_MMAP_OFFSET_FIXED;
+
+        ret = drmIoctl(bufmgr_gem->fd,
+                   DRM_IOCTL_I915_GEM_MMAP_OFFSET,
+                   &mmap_arg);
+        offset = mmap_arg.offset;
+    } else {
+        struct drm_i915_gem_mmap_gtt mmap_arg;
+
+        memclear(mmap_arg);
+        mmap_arg.handle = bo_gem->gem_handle;
+
+        ret = drmIoctl(bufmgr_gem->fd,
+                DRM_IOCTL_I915_GEM_MMAP_GTT,
+                &mmap_arg);
+        offset = mmap_arg.offset;
+    }
     if (ret != 0) {
         ret = -errno;
         MOS_DBG("%s:%d: Error to get buffer fake offset %d (%s): %s .\n",
@@ -1907,39 +2288,8 @@ int mos_gem_bo_get_fake_offset(struct mos_linux_bo *bo)
             strerror(errno));
     }
     else {
-        bo->offset64 = mmap_arg.offset;
+        bo->offset64 = offset;
     }
-    return ret;
-}
-
-drm_export int
-mos_gem_bo_subdata(struct mos_linux_bo *bo, unsigned long offset,
-             unsigned long size, const void *data)
-{
-    struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bo->bufmgr;
-    struct mos_bo_gem *bo_gem = (struct mos_bo_gem *) bo;
-    struct drm_i915_gem_pwrite pwrite;
-    int ret;
-
-    if (bo_gem->is_userptr)
-        return -EINVAL;
-
-    memclear(pwrite);
-    pwrite.handle = bo_gem->gem_handle;
-    pwrite.offset = offset;
-    pwrite.size = size;
-    pwrite.data_ptr = (uint64_t) (uintptr_t) data;
-
-    ret = drmIoctl(bufmgr_gem->fd,
-               DRM_IOCTL_I915_GEM_PWRITE,
-               &pwrite);
-    if (ret != 0) {
-        ret = -errno;
-        MOS_DBG("%s:%d: Error writing data to buffer %d: (%d %d) %s .\n",
-            __FILE__, __LINE__, bo_gem->gem_handle, (int)offset,
-            (int)size, strerror(errno));
-    }
-
     return ret;
 }
 
@@ -1966,36 +2316,6 @@ mos_gem_get_pipe_from_crtc_id(struct mos_bufmgr *bufmgr, int crtc_id)
     }
 
     return get_pipe_from_crtc_id.pipe;
-}
-
-static int
-mos_gem_bo_get_subdata(struct mos_linux_bo *bo, unsigned long offset,
-                 unsigned long size, void *data)
-{
-    struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bo->bufmgr;
-    struct mos_bo_gem *bo_gem = (struct mos_bo_gem *) bo;
-    struct drm_i915_gem_pread pread;
-    int ret;
-
-    if (bo_gem->is_userptr)
-        return -EINVAL;
-
-    memclear(pread);
-    pread.handle = bo_gem->gem_handle;
-    pread.offset = offset;
-    pread.size = size;
-    pread.data_ptr = (uint64_t) (uintptr_t) data;
-    ret = drmIoctl(bufmgr_gem->fd,
-               DRM_IOCTL_I915_GEM_PREAD,
-               &pread);
-    if (ret != 0) {
-        ret = -errno;
-        MOS_DBG("%s:%d: Error reading data from buffer %d: (%d %d) %s .\n",
-            __FILE__, __LINE__, bo_gem->gem_handle, (int)offset,
-            (int)size, strerror(errno));
-    }
-
-    return ret;
 }
 
 /** Waits for all GPU rendering with the object to have completed. */
@@ -2075,20 +2395,33 @@ mos_gem_bo_start_gtt_access(struct mos_linux_bo *bo, int write_enable)
     struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bo->bufmgr;
     struct mos_bo_gem *bo_gem = (struct mos_bo_gem *) bo;
     struct drm_i915_gem_set_domain set_domain;
+    struct drm_i915_gem_wait wait;
     int ret;
 
-    memclear(set_domain);
-    set_domain.handle = bo_gem->gem_handle;
-    set_domain.read_domains = I915_GEM_DOMAIN_GTT;
-    set_domain.write_domain = write_enable ? I915_GEM_DOMAIN_GTT : 0;
-    ret = drmIoctl(bufmgr_gem->fd,
+    if (bufmgr_gem->has_lmem) {
+        assert(bufmgr_gem->has_wait_timeout);
+        memclear(wait);
+        wait.bo_handle = bo_gem->gem_handle;
+        wait.timeout_ns = -1; // infinite wait
+        ret = drmIoctl(bufmgr_gem->fd, DRM_IOCTL_I915_GEM_WAIT, &wait);
+        if (ret == -1) {
+            MOS_DBG("%s:%d: DRM_IOCTL_I915_GEM_WAIT failed (%d)\n",
+                __FILE__, __LINE__, errno);
+        }
+    } else {
+        memclear(set_domain);
+        set_domain.handle = bo_gem->gem_handle;
+        set_domain.read_domains = I915_GEM_DOMAIN_GTT;
+        set_domain.write_domain = write_enable ? I915_GEM_DOMAIN_GTT : 0;
+        ret = drmIoctl(bufmgr_gem->fd,
                DRM_IOCTL_I915_GEM_SET_DOMAIN,
                &set_domain);
-    if (ret != 0) {
-        MOS_DBG("%s:%d: Error setting memory domains %d (%08x %08x): %s .\n",
-            __FILE__, __LINE__, bo_gem->gem_handle,
-            set_domain.read_domains, set_domain.write_domain,
-            strerror(errno));
+        if (ret != 0) {
+            MOS_DBG("%s:%d: Error setting memory domains %d (%08x %08x): %s .\n",
+                __FILE__, __LINE__, bo_gem->gem_handle,
+                set_domain.read_domains, set_domain.write_domain,
+                strerror(errno));
+        }
     }
 }
 
@@ -2130,6 +2463,10 @@ mos_bufmgr_gem_destroy(struct mos_bufmgr *bufmgr)
                 "Failed to release test userptr object! (%d) "
                 "i915 kernel driver may not be sane!\n", errno);
     }
+
+    mos_vma_heap_finish(&bufmgr_gem->vma_heap[MEMZONE_SYS]);
+    mos_vma_heap_finish(&bufmgr_gem->vma_heap[MEMZONE_DEVICE]);
+
     free(bufmgr);
 }
 
@@ -2272,6 +2609,8 @@ do_bo_emit_reloc2(struct mos_linux_bo *bo, uint32_t offset,
         flags |= EXEC_OBJECT_SUPPORTS_48B_ADDRESS;
     if (target_bo_gem->exec_async)
         flags |= EXEC_OBJECT_ASYNC;
+    if (target_bo_gem->exec_capture)
+        flags |= EXEC_OBJECT_CAPTURE;
 
     if (target_bo != bo)
         mos_gem_bo_reference(target_bo);
@@ -2330,6 +2669,16 @@ mos_gem_bo_set_exec_object_async(struct mos_linux_bo *bo, struct mos_linux_bo *t
     }
 }
 
+static void
+mos_gem_bo_set_object_capture(struct mos_linux_bo *bo)
+{
+    struct mos_bo_gem *bo_gem = (struct mos_bo_gem *)bo;
+    if (bo_gem != nullptr)
+    {
+        bo_gem->exec_capture = true;
+    }
+}
+
 static int
 mos_gem_bo_add_softpin_target(struct mos_linux_bo *bo, struct mos_linux_bo *target_bo, bool write_flag)
 {
@@ -2349,17 +2698,20 @@ mos_gem_bo_add_softpin_target(struct mos_linux_bo *bo, struct mos_linux_bo *targ
     if (target_bo_gem == bo_gem)
         return -EINVAL;
 
-    if (bo_gem->softpin_target_count == bo_gem->softpin_target_size) {
-        int new_size = bo_gem->softpin_target_size * 2;
-        if (new_size == 0)
-            new_size = bufmgr_gem->max_relocs;
+    if (bo_gem->softpin_target_count == bo_gem->max_softpin_target_count) {
+        int max_softpin_target_count = bo_gem->max_softpin_target_count * 2;
 
-        bo_gem->softpin_target = (struct mos_softpin_target *)realloc(bo_gem->softpin_target, new_size *
+        /* initial softpin target count*/
+        if (max_softpin_target_count == 0){
+            max_softpin_target_count = INITIAL_SOFTPIN_TARGET_COUNT;
+        }
+
+        bo_gem->softpin_target = (struct mos_softpin_target *)realloc(bo_gem->softpin_target, max_softpin_target_count *
                 sizeof(struct mos_softpin_target));
         if (!bo_gem->softpin_target)
             return -ENOMEM;
 
-        bo_gem->softpin_target_size = new_size;
+        bo_gem->max_softpin_target_count = max_softpin_target_count;
     }
 
     int flags = EXEC_OBJECT_PINNED;
@@ -2369,6 +2721,8 @@ mos_gem_bo_add_softpin_target(struct mos_linux_bo *bo, struct mos_linux_bo *targ
         flags |= EXEC_OBJECT_SUPPORTS_48B_ADDRESS;
     if (target_bo_gem->exec_async)
         flags |= EXEC_OBJECT_ASYNC;
+    if (target_bo_gem->exec_capture)
+        flags |= EXEC_OBJECT_CAPTURE;
     if (write_flag)
         flags |= EXEC_OBJECT_WRITE;
 
@@ -2529,7 +2883,6 @@ mos_gem_bo_process_reloc2(struct mos_linux_bo *bo)
 
     for (i = 0; i < bo_gem->reloc_count; i++) {
         struct mos_linux_bo *target_bo = bo_gem->reloc_target_info[i].bo;
-        int need_fence;
 
         if (target_bo == bo)
             continue;
@@ -2603,19 +2956,22 @@ mos_update_buffer_offsets2 (struct mos_bufmgr_gem *bufmgr_gem, mos_linux_context
             bo->offset = bufmgr_gem->exec2_objects[i].offset;
         }
 
-        if (cmd_bo != bo) {
-            auto item_ctx = ctx->pOsContext->contextOffsetList.begin();
-            for (; item_ctx != ctx->pOsContext->contextOffsetList.end(); item_ctx++) {
-                if (item_ctx->intel_context == ctx && item_ctx->target_bo == bo) {
-                    item_ctx->offset64 = bo->offset64;
-                    break;
+        if(!bufmgr_gem->use_softpin)
+        {
+            if (cmd_bo != bo) {
+                auto item_ctx = ctx->pOsContext->contextOffsetList.begin();
+                for (; item_ctx != ctx->pOsContext->contextOffsetList.end(); item_ctx++) {
+                    if (item_ctx->intel_context == ctx && item_ctx->target_bo == bo) {
+                        item_ctx->offset64 = bo->offset64;
+                        break;
+                    }
                 }
-            }
-            if ( item_ctx == ctx->pOsContext->contextOffsetList.end()) {
-                struct MOS_CONTEXT_OFFSET newContext = {ctx,
-                                    bo,
-                                    bo->offset64};
-                ctx->pOsContext->contextOffsetList.push_back(newContext);
+                if ( item_ctx == ctx->pOsContext->contextOffsetList.end()) {
+                    struct MOS_CONTEXT_OFFSET newContext = {ctx,
+                                        bo,
+                                        bo->offset64};
+                    ctx->pOsContext->contextOffsetList.push_back(newContext);
+                }
             }
         }
     }
@@ -2804,12 +3160,216 @@ skip_execution:
 }
 
 drm_export int
-do_exec3(struct mos_linux_bo **bo, int num_bo, struct mos_linux_context *ctx,
+do_exec3(struct mos_linux_bo **bo, int _num_bo, struct mos_linux_context *ctx,
      drm_clip_rect_t *cliprects, int num_cliprects, int DR4,
-     unsigned int flags, int *fence
+     unsigned int _flags, int *fence
      )
 {
-    return 0;
+    uint64_t flags = _flags;
+    uint64_t num_bo = _num_bo;
+    if((bo == nullptr) || (ctx == nullptr) || (num_bo == 0))
+    {
+        return -EINVAL;
+    }
+
+    struct mos_bufmgr_gem           *bufmgr_gem = (struct mos_bufmgr_gem *)bo[0]->bufmgr;
+    struct drm_i915_gem_execbuffer2 execbuf;
+    int                             ret = 0;
+    int                             i;
+
+    pthread_mutex_lock(&bufmgr_gem->lock);
+
+    struct mos_exec_info exec_info;
+    memset(static_cast<void*>(&exec_info), 0, sizeof(exec_info));
+    exec_info.batch_obj = (struct drm_i915_gem_exec_object2 *) calloc (num_bo, sizeof(struct drm_i915_gem_exec_object2));
+    if(exec_info.batch_obj == nullptr)
+    {
+        ret = -ENOMEM;
+        goto skip_execution;
+    }
+    exec_info.obj_remain_size = OBJ512_SIZE;
+    exec_info.obj = (struct drm_i915_gem_exec_object2 *) calloc (OBJ512_SIZE, sizeof(struct drm_i915_gem_exec_object2));
+    if(exec_info.obj == nullptr)
+    {
+        ret = -ENOMEM;
+        goto skip_execution;
+    }
+
+    for(i = 0; i < num_bo; i++)
+    {
+        if (to_bo_gem(bo[i])->has_error)
+        {
+            ret = -ENOMEM;
+            goto skip_execution;
+        }
+
+        /* Update indices and set up the validate list. */
+        mos_gem_bo_process_reloc2(bo[i]);
+
+        /* Add the batch buffer to the validation list.  There are no relocations
+         * pointing to it.
+         */
+        mos_add_validate_buffer2(bo[i], 0);
+
+        if((bufmgr_gem->exec_count - 1 + num_bo) > exec_info.obj_remain_size)
+        {
+            // origin size + OBJ512_SIZE + obj_count + batch_count;
+            uint32_t new_obj_size = exec_info.obj_count + exec_info.obj_remain_size + OBJ512_SIZE + bufmgr_gem->exec_count - 1 + num_bo;
+            struct drm_i915_gem_exec_object2 *new_obj = (struct drm_i915_gem_exec_object2 *)realloc(exec_info.obj, new_obj_size * sizeof(struct drm_i915_gem_exec_object2));
+            if(new_obj == nullptr)
+            {
+                ret = -ENOMEM;
+                goto skip_execution;
+            }
+            exec_info.obj_remain_size = new_obj_size - exec_info.obj_count;
+            exec_info.obj = new_obj;
+        }
+        if(0 == i)
+        {
+            uint32_t cp_size = (bufmgr_gem->exec_count - 1) * sizeof(struct drm_i915_gem_exec_object2);
+            memcpy(exec_info.obj, bufmgr_gem->exec2_objects, cp_size);
+            exec_info.obj_count += (bufmgr_gem->exec_count - 1);
+            exec_info.obj_remain_size -= (bufmgr_gem->exec_count - 1);
+        }
+        else
+        {
+            for(int e2 = 0; e2 < bufmgr_gem->exec_count - 1; e2++)
+            {
+                int e1;
+                for(e1 = 0; e1 < exec_info.obj_count; e1++)
+                {
+                    // skip the duplicated bo if it is already in the list of exec_info.obj
+                    if(bufmgr_gem->exec2_objects[e2].handle == exec_info.obj[e1].handle)
+                    {
+                        break;
+                    }
+                }
+                //if no duplicated bo found, add it into list of exec_info.obj
+                if(e1 == exec_info.obj_count)
+                {
+                    exec_info.obj[exec_info.obj_count] = bufmgr_gem->exec2_objects[e2];
+                    exec_info.obj_count++;
+                    exec_info.obj_remain_size--;
+                }
+            }
+        }
+        memcpy(&exec_info.batch_obj[i], &bufmgr_gem->exec2_objects[bufmgr_gem->exec_count - 1], sizeof(struct drm_i915_gem_exec_object2));
+        exec_info.batch_count++;
+        uint32_t reloc_count = bufmgr_gem->exec2_objects[bufmgr_gem->exec_count - 1].relocation_count;
+        uint32_t cp_size = (reloc_count * sizeof(struct drm_i915_gem_relocation_entry));
+        
+        struct drm_i915_gem_relocation_entry* ptr_reloc = (struct drm_i915_gem_relocation_entry *)calloc(reloc_count,sizeof(struct drm_i915_gem_relocation_entry));
+        if(ptr_reloc == nullptr)
+        {
+            ret = -ENOMEM;
+            goto skip_execution;
+        }
+        memcpy(ptr_reloc, (struct drm_i915_gem_relocation_entry *)bufmgr_gem->exec2_objects[bufmgr_gem->exec_count - 1].relocs_ptr, cp_size);
+
+        exec_info.batch_obj[i].relocs_ptr = (uintptr_t)ptr_reloc;
+        exec_info.batch_obj[i].relocation_count = reloc_count;
+
+        //clear bo
+        if (bufmgr_gem->bufmgr.debug)
+        {
+            mos_gem_dump_validation_list(bufmgr_gem);
+        }
+
+        for (int j = 0; j < bufmgr_gem->exec_count; j++) {
+            struct mos_bo_gem *bo_gem = to_bo_gem(bufmgr_gem->exec_bos[j]);
+
+            if(bo_gem)
+            {
+                bo_gem->idle = false;
+
+                /* Disconnect the buffer from the validate list */
+                bo_gem->validate_index = -1;
+                bufmgr_gem->exec_bos[j] = nullptr;
+            }
+        }
+        bufmgr_gem->exec_count = 0;
+    }
+
+    //add back batch obj to the last position
+    for(i = 0; i < num_bo; i++)
+    {
+       exec_info.obj[exec_info.obj_count] = exec_info.batch_obj[i];
+       exec_info.obj_count++;
+       exec_info.obj_remain_size--;
+    }
+
+    //save previous ptr
+    exec_info.pSavePreviousExec2Objects = bufmgr_gem->exec2_objects;
+    bufmgr_gem->exec_count = exec_info.obj_count;
+    bufmgr_gem->exec2_objects = exec_info.obj;
+
+    memclear(execbuf);
+    execbuf.buffers_ptr = (uintptr_t)bufmgr_gem->exec2_objects;
+    execbuf.buffer_count = bufmgr_gem->exec_count;
+    execbuf.batch_start_offset = 0;
+    execbuf.cliprects_ptr = (uintptr_t)cliprects;
+    execbuf.num_cliprects = num_cliprects;
+    execbuf.DR1 = 0;
+    execbuf.DR4 = DR4;
+    execbuf.flags = flags;
+    if (ctx == nullptr)
+        i915_execbuffer2_set_context_id(execbuf, 0);
+    else
+        i915_execbuffer2_set_context_id(execbuf, ctx->ctx_id);
+    execbuf.rsvd2 = 0;
+    if((flags & I915_EXEC_FENCE_SUBMIT) || (flags & I915_EXEC_FENCE_IN))
+    {
+        execbuf.rsvd2 = *fence;
+    }
+    else if(flags & I915_EXEC_FENCE_OUT)
+    {
+        execbuf.rsvd2 = -1;
+    }
+
+    if (bufmgr_gem->no_exec)
+        goto skip_execution;
+
+   ret = drmIoctl(bufmgr_gem->fd,
+               DRM_IOCTL_I915_GEM_EXECBUFFER2_WR,
+               &execbuf);
+
+    if (ret != 0) {
+        ret = -errno;
+        if (ret == -ENOSPC) {
+            MOS_DBG("Execbuffer fails to pin. "
+                "Estimate: %u. Actual: %u. Available: %u\n",
+                mos_gem_estimate_batch_space(bufmgr_gem->exec_bos,
+                                   bufmgr_gem->exec_count),
+                mos_gem_compute_batch_space(bufmgr_gem->exec_bos,
+                                  bufmgr_gem->exec_count),
+                (unsigned int) bufmgr_gem->gtt_size);
+        }
+    }
+
+    bufmgr_gem->exec2_objects = exec_info.pSavePreviousExec2Objects;
+
+    if(flags & I915_EXEC_FENCE_OUT)
+    {
+        *fence = execbuf.rsvd2 >> 32;
+    }
+
+skip_execution:
+    if (bufmgr_gem->bufmgr.debug)
+        mos_gem_dump_validation_list(bufmgr_gem);
+
+    bufmgr_gem->exec_count = 0;
+    if(exec_info.batch_obj)
+    {
+        for(i = 0; i < num_bo; i++)
+        {
+            mos_safe_free((struct drm_i915_gem_relocation_entry *)exec_info.batch_obj[i].relocs_ptr);
+        }
+    }
+    mos_safe_free(exec_info.obj);
+    mos_safe_free(exec_info.batch_obj);
+    pthread_mutex_unlock(&bufmgr_gem->lock);
+
+    return ret;
 }
 
 static int
@@ -2897,6 +3457,24 @@ mos_gem_bo_unpin(struct mos_linux_bo *bo)
 }
 
 static int
+mos_gem_bo_check_mem_region_internal(struct mos_linux_bo *bo,
+                     int mem_type)
+{
+    struct mos_bo_gem *bo_gem = (struct mos_bo_gem *) bo;
+
+    // when re-cycle the gem_bo, need to keep the VA space is keeping consistent on memory type
+    if (bo_gem->mem_region ==  I915_MEMORY_CLASS_SYSTEM                            &&
+        (mem_type == MOS_MEMPOOL_VIDEOMEMORY || mem_type == MOS_MEMPOOL_DEVICEMEMORY))
+        return -EINVAL;
+
+    if (bo_gem->mem_region ==  I915_MEMORY_CLASS_DEVICE                      &&
+        (mem_type == MOS_MEMPOOL_SYSTEMMEMORY))
+        return -EINVAL;
+
+    return 0;
+}
+
+static int
 mos_gem_bo_set_tiling_internal(struct mos_linux_bo *bo,
                      uint32_t tiling_mode,
                      uint32_t stride)
@@ -2906,25 +3484,26 @@ mos_gem_bo_set_tiling_internal(struct mos_linux_bo *bo,
     struct drm_i915_gem_set_tiling set_tiling;
     int ret;
 
+    if (!bufmgr_gem->has_fence_reg)
+        return 0;
+
     if (bo_gem->global_name == 0 &&
         tiling_mode == bo_gem->tiling_mode &&
         stride == bo_gem->stride)
         return 0;
 
     memset(&set_tiling, 0, sizeof(set_tiling));
-    do {
-        /* set_tiling is slightly broken and overwrites the
-         * input on the error path, so we have to open code
-         * rmIoctl.
-         */
-        set_tiling.handle = bo_gem->gem_handle;
-        set_tiling.tiling_mode = tiling_mode;
-        set_tiling.stride = stride;
+    /* set_tiling is slightly broken and overwrites the
+     * input on the error path, so we have to open code
+     * rmIoctl.
+     */
+    set_tiling.handle = bo_gem->gem_handle;
+    set_tiling.tiling_mode = tiling_mode;
+    set_tiling.stride = stride;
 
-        ret = ioctl(bufmgr_gem->fd,
-                DRM_IOCTL_I915_GEM_SET_TILING,
-                &set_tiling);
-    } while (ret == -1 && (errno == EINTR || errno == EAGAIN));
+    ret = drmIoctl(bufmgr_gem->fd,
+            DRM_IOCTL_I915_GEM_SET_TILING,
+            &set_tiling);
     if (ret == -1)
         return -errno;
 
@@ -2987,30 +3566,23 @@ static int
 mos_gem_bo_set_softpin(MOS_LINUX_BO *bo)
 {
     int ret = 0;
+    struct mos_bo_gem *bo_gem = (struct mos_bo_gem *) bo;
     struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *) bo->bufmgr;
-    uint64_t offset = bufmgr_gem->head_offset;
 
-    // if offset is over 48b address range, return error
-    if (offset > MEMZONE_TOTAL)
-    {
-        MOS_DBG("softpin failed: address over 48b range");
-        return -EINVAL;
-    }
-
+    pthread_mutex_lock(&bufmgr_gem->lock);
     if (!mos_gem_bo_is_softpin(bo))
     {
-        // update the head_offset, need to be 64K aligned
-        bufmgr_gem->head_offset += MOS_ALIGN_CEIL(bo->size, PAGE_SIZE_64K);
-
-        // softpin the BO to the given offset
+        uint64_t alignment = (bufmgr_gem->softpin_va1Malign) ? PAGE_SIZE_1M : PAGE_SIZE_64K;
+        uint64_t offset = mos_gem_bo_vma_alloc(bo->bufmgr, (enum mos_memory_zone)bo_gem->mem_region, bo->size, alignment);
         ret = mos_gem_bo_set_softpin_offset(bo, offset);
-        if (ret == 0)
-        {
-            ret = mos_bo_use_48b_address_range(bo, 1);
-        }
-        return ret;
     }
+    pthread_mutex_unlock(&bufmgr_gem->lock);
 
+    if (ret == 0)
+    {
+        ret = mos_bo_use_48b_address_range(bo, 1);
+    }
+    
     return ret;
 }
 
@@ -3083,19 +3655,26 @@ mos_bo_gem_create_from_prime(struct mos_bufmgr *bufmgr, int prime_fd, int size)
     pthread_mutex_unlock(&bufmgr_gem->lock);
 
     memclear(get_tiling);
-    get_tiling.handle = bo_gem->gem_handle;
-    ret = drmIoctl(bufmgr_gem->fd,
+    if(bufmgr_gem->has_fence_reg) {
+        get_tiling.handle = bo_gem->gem_handle;
+        ret = drmIoctl(bufmgr_gem->fd,
                DRM_IOCTL_I915_GEM_GET_TILING,
                &get_tiling);
-    if (ret != 0) {
-        MOS_DBG("create_from_prime: failed to get tiling: %s\n", strerror(errno));
-        mos_gem_bo_unreference(&bo_gem->bo);
-        return nullptr;
+        if (ret != 0) {
+            MOS_DBG("create_from_prime: failed to get tiling: %s\n", strerror(errno));
+            mos_gem_bo_unreference(&bo_gem->bo);
+            return nullptr;
+        }
     }
     bo_gem->tiling_mode = get_tiling.tiling_mode;
     bo_gem->swizzle_mode = get_tiling.swizzle_mode;
     /* XXX stride is unknown */
     mos_bo_gem_set_in_aperture_size(bufmgr_gem, bo_gem, 0);
+    if (bufmgr_gem->use_softpin)
+    {
+        mos_bo_set_softpin(&bo_gem->bo);
+    }
+
     return &bo_gem->bo;
 }
 
@@ -3510,6 +4089,84 @@ mos_bufmgr_gem_set_aub_dump(struct mos_bufmgr *bufmgr, int enable)
         "See the intel_aubdump man page for more details.\n");
 }
 
+int mos_gem_ctx_set_user_ctx_params(struct mos_linux_context *context)
+{
+    /*
+     * INTEL_I915_CTX_CONTROL=0, 1, 2, 3
+     * 0: default, do nothing
+     * 1: disable ctx recoverable
+     * 2: disable ctx bannable
+     * 3: disable both
+     * */
+
+    if (context == nullptr)
+    {
+        return -EINVAL;
+    }
+
+    int ret = 0;
+    char *user_ctx_env = getenv("INTEL_I915_CTX_CONTROL");
+    bool disable_recoverable = false;
+    bool disable_bannable = false;
+    struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *)context->bufmgr;
+
+    if (user_ctx_env != nullptr)
+    {
+        uint8_t  user_ctx_env_value = (uint8_t)atoi(user_ctx_env);
+        if(user_ctx_env_value > 3)
+        {
+            MOS_DBG("INTEL_I915_CTX_CONTROL: invalid value %u setting\n",
+                user_ctx_env_value);
+        }
+        else
+        {
+            if (user_ctx_env_value & 0x1)
+            {
+                disable_recoverable = true;
+            }
+
+            if(user_ctx_env_value & 0x2)
+            {
+                disable_bannable = true;
+            }
+        }
+    }
+
+    if(disable_recoverable)
+    {
+        ret = mos_set_context_param(context,
+                    0,
+                    I915_CONTEXT_PARAM_RECOVERABLE,
+                    0);
+        if(ret != 0) {
+            MOS_DBG("I915_CONTEXT_PARAM_RECOVERABLE failed: %s\n",
+                strerror(errno));
+        }
+        else
+        {
+            MOS_DBG("successfull to disable context recoverable\n");
+        }
+    }
+
+    if(disable_bannable)
+    {
+        ret = mos_set_context_param(context,
+                    0,
+                    I915_CONTEXT_PARAM_BANNABLE,
+                    0);
+        if(ret != 0) {
+            MOS_DBG("I915_CONTEXT_PARAM_BANNABLE failed: %s\n",
+                strerror(errno));
+        }
+        else
+        {
+            MOS_DBG("successfull to disable context bannable\n");
+        }
+    }
+
+    return ret;
+}
+
 struct mos_linux_context *
 mos_gem_context_create(struct mos_bufmgr *bufmgr)
 {
@@ -3533,6 +4190,8 @@ mos_gem_context_create(struct mos_bufmgr *bufmgr)
 
     context->ctx_id = create.ctx_id;
     context->bufmgr = bufmgr;
+
+    ret = mos_gem_ctx_set_user_ctx_params(context);
 
     return context;
 }
@@ -3856,10 +4515,11 @@ mos_bufmgr_gem_get_memory_info(struct mos_bufmgr *bufmgr, char *info, uint32_t l
     return 0;
 }
 
-void mos_bufmgr_gem_enable_softpin(struct mos_bufmgr *bufmgr)
+void mos_bufmgr_gem_enable_softpin(struct mos_bufmgr *bufmgr, bool va1m_align)
 {
     struct mos_bufmgr_gem *bufmgr_gem = (struct mos_bufmgr_gem *)bufmgr;
-    bufmgr_gem->use_softpin = true;
+    bufmgr_gem->use_softpin           = true;
+    bufmgr_gem->softpin_va1Malign     = va1m_align;
 }
 
 /**
@@ -3960,10 +4620,13 @@ mos_bufmgr_gem_init(int fd, int batch_size)
     ret = drmIoctl(bufmgr_gem->fd, DRM_IOCTL_I915_GETPARAM, &gp);
     bufmgr_gem->has_ext_mmap = (ret == 0) & (*gp.value > 0);
 
+    gp.param = I915_PARAM_NUM_FENCES_AVAIL;
+    ret = drmIoctl(bufmgr_gem->fd, DRM_IOCTL_I915_GETPARAM, &gp);
+    bufmgr_gem->has_fence_reg = (ret == 0) & (*gp.value > 0);
+
     gp.param = I915_PARAM_HAS_EXEC_SOFTPIN;
     ret = drmIoctl(bufmgr_gem->fd, DRM_IOCTL_I915_GETPARAM, &gp);
-    if (ret == 0 && *gp.value > 0)
-    {
+    if (ret == 0 && *gp.value > 0) {
         bufmgr_gem->bufmgr.bo_set_softpin        = mos_gem_bo_set_softpin;
         bufmgr_gem->bufmgr.bo_add_softpin_target = mos_gem_bo_add_softpin_target;
     }
@@ -3974,6 +4637,17 @@ mos_bufmgr_gem_init(int fd, int batch_size)
         bufmgr_gem->bufmgr.set_object_async      = mos_gem_bo_set_object_async;
         bufmgr_gem->bufmgr.set_exec_object_async = mos_gem_bo_set_exec_object_async;
     }
+
+    gp.param = I915_PARAM_HAS_EXEC_CAPTURE;
+    ret      = drmIoctl(bufmgr_gem->fd, DRM_IOCTL_I915_GETPARAM, &gp);
+    if (ret == 0 && *gp.value > 0)
+    {
+        bufmgr_gem->bufmgr.set_object_capture      = mos_gem_bo_set_object_capture;
+    }
+
+    gp.param = I915_PARAM_MMAP_GTT_VERSION;
+    ret =  drmIoctl(fd, DRM_IOCTL_I915_GETPARAM, &gp);
+    bufmgr_gem->has_mmap_offset  =  (ret == 0) && (*gp.value >= 4);
 
     struct drm_i915_gem_context_param context_param;
     memset(&context_param, 0, sizeof(context_param));
@@ -3986,6 +4660,10 @@ mos_bufmgr_gem_init(int fd, int batch_size)
             bufmgr_gem->bufmgr.bo_use_48b_address_range = mos_gem_bo_use_48b_address_range;
         }
     }
+
+    bufmgr_gem->has_lmem = mos_gem_has_lmem(bufmgr_gem->fd);
+
+    bufmgr_gem->bufmgr.has_full_vd = true;
 
     /* Let's go with one relocation per every 2 dwords (but round down a bit
      * since a power of two will mean an extra page allocation for the reloc
@@ -4003,8 +4681,6 @@ mos_bufmgr_gem_init(int fd, int batch_size)
     bufmgr_gem->bufmgr.bo_unreference = mos_gem_bo_unreference;
     bufmgr_gem->bufmgr.bo_map = mos_gem_bo_map;
     bufmgr_gem->bufmgr.bo_unmap = mos_gem_bo_unmap;
-    bufmgr_gem->bufmgr.bo_subdata = mos_gem_bo_subdata;
-    bufmgr_gem->bufmgr.bo_get_subdata = mos_gem_bo_get_subdata;
     bufmgr_gem->bufmgr.bo_wait_rendering = mos_gem_bo_wait_rendering;
     bufmgr_gem->bufmgr.bo_pad_to_size = mos_gem_bo_pad_to_size;
     bufmgr_gem->bufmgr.bo_emit_reloc = mos_gem_bo_emit_reloc;
@@ -4039,9 +4715,9 @@ mos_bufmgr_gem_init(int fd, int batch_size)
 
     DRMLISTADD(&bufmgr_gem->managers, &bufmgr_list);
 
-    // init head_offset to 64K, since 0 will be regarded as nullptr in some condition
-    bufmgr_gem->head_offset = MEMZONE_SYS_START;
     bufmgr_gem->use_softpin = false;
+    mos_vma_heap_init(&bufmgr_gem->vma_heap[MEMZONE_SYS], MEMZONE_SYS_START, MEMZONE_SYS_SIZE);
+    mos_vma_heap_init(&bufmgr_gem->vma_heap[MEMZONE_DEVICE], MEMZONE_DEVICE_START, MEMZONE_DEVICE_SIZE);
 
 exit:
     pthread_mutex_unlock(&bufmgr_list_mutex);
@@ -4074,6 +4750,8 @@ mos_gem_context_create_ext(struct mos_bufmgr *bufmgr, __u32 flags)
 
     context->ctx_id = create.ctx_id;
     context->bufmgr = bufmgr;
+
+    ret = mos_gem_ctx_set_user_ctx_params(context);
 
     return context;
 }
@@ -4156,6 +4834,8 @@ mos_gem_context_create_shared(struct mos_bufmgr *bufmgr, mos_linux_context* ctx,
         return nullptr;
     }
 
+    ret = mos_gem_ctx_set_user_ctx_params(context);
+
     return context;
 }
 
@@ -4167,6 +4847,7 @@ int mos_query_engines_count(struct mos_bufmgr *bufmgr,
     int fd = ((struct mos_bufmgr_gem*)bufmgr)->fd;
     struct drm_i915_query query;
     struct drm_i915_query_item query_item;
+    struct drm_i915_query_engine_info *engines = nullptr;
     int ret, len;
 
     memclear(query_item);
@@ -4177,7 +4858,39 @@ int mos_query_engines_count(struct mos_bufmgr *bufmgr,
     query.items_ptr = (uintptr_t)&query_item;
 
     ret = drmIoctl(fd, DRM_IOCTL_I915_QUERY, &query);
-    *nengine = query_item.length;
+    if (ret || query_item.length == 0)
+    {
+        *nengine = 0;
+        return ret;
+    }
+
+    len = query_item.length;
+
+    engines = (drm_i915_query_engine_info *)malloc(len);
+    if (nullptr == engines)
+    {
+        *nengine = 0;
+        ret = -ENOMEM;
+        return ret;
+    }
+
+    memset(engines, 0, len);
+    memclear(query_item);
+    query_item.query_id = DRM_I915_QUERY_ENGINE_INFO;
+    query_item.length = len;
+    query_item.data_ptr = (uintptr_t)engines;
+    memclear(query);
+    query.num_items = 1;
+    query.items_ptr = (uintptr_t)&query_item;
+
+    ret = drmIoctl(fd, DRM_IOCTL_I915_QUERY, &query);
+
+    *nengine = ret ? 0 : engines->num_engines;
+    
+    if(engines)
+    {
+        free(engines);
+    }
     return ret;
 }
 
@@ -4206,7 +4919,12 @@ int mos_query_engines(struct mos_bufmgr *bufmgr,
     {
         goto fini;
     }
+
     len = query_item.length;
+    if(len == 0)
+    {
+        goto fini;
+    }
 
     engines = (drm_i915_query_engine_info *)malloc(len);
     if (nullptr == engines)
@@ -4261,7 +4979,56 @@ int mos_set_context_param_parallel(struct mos_linux_context *ctx,
                      struct i915_engine_class_instance *ci,
                      unsigned int count)
 {
-    return 0;
+    if((ctx == nullptr) || (ci == nullptr) || (count <= 0))
+    {
+        return -EINVAL;
+    }
+
+    int      ret  = 0;
+    uint32_t size = 0;
+    int      n;
+    struct i915_context_engines_parallel_submit* parallel_submit = nullptr;
+    struct i915_context_param_engines* set_engines = nullptr;
+
+    size = sizeof(struct i915_context_engines_parallel_submit) + count * sizeof(*ci);
+    parallel_submit = (struct i915_context_engines_parallel_submit*)malloc(size);
+    if(parallel_submit == nullptr)
+    {
+        ret = -ENOMEM;
+        goto fini;
+    }
+    memset(parallel_submit, 0, size);
+    parallel_submit->base.name = I915_CONTEXT_ENGINES_EXT_PARALLEL_SUBMIT;
+    parallel_submit->engine_index = 0;
+    parallel_submit->width = count;
+    parallel_submit->num_siblings = 1;
+    for(int i = 0; i < count; i++)
+    {
+        parallel_submit->engines[i] = ci[i];
+    }
+
+    /* I915_DEFINE_CONTEXT_PARAM_ENGINES */
+    size = sizeof(struct i915_context_param_engines) + sizeof(struct i915_engine_class_instance);
+    set_engines = (struct i915_context_param_engines*) malloc(size);
+    if(set_engines == nullptr)
+    {
+        ret = -ENOMEM;
+        goto fini;
+    }
+    set_engines->extensions = (uintptr_t)(parallel_submit);
+    set_engines->engines[0].engine_class = I915_ENGINE_CLASS_INVALID;
+    set_engines->engines[0].engine_instance = I915_ENGINE_CLASS_INVALID_NONE;
+
+    ret = mos_set_context_param(ctx,
+                          size,
+                          I915_CONTEXT_PARAM_ENGINES,
+                          (uintptr_t)set_engines);
+fini:
+    if (set_engines)
+        free(set_engines);
+    if (parallel_submit)
+        free(parallel_submit);
+    return ret;
 }
 
 int mos_set_context_param_load_balance(struct mos_linux_context *ctx,
@@ -4401,6 +5168,11 @@ mos_gem_bo_is_exec_object_async(struct mos_linux_bo *bo)
 
 
 int mos_query_device_blob(int fd, MEDIA_SYSTEM_INFO* gfx_info)
+{
+    return -1;
+}
+
+int mos_query_hw_ip_version(int fd, struct i915_engine_class_instance engine, void *ip_ver_info)
 {
     return -1;
 }

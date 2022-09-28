@@ -1,33 +1,30 @@
 /*
+* Copyright (c) 2018-2021, Intel Corporation
 *
-* Copyright (c) Intel Corporation (2018).
+* Permission is hereby granted, free of charge, to any person obtaining a
+* copy of this software and associated documentation files (the "Software"),
+* to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense,
+* and/or sell copies of the Software, and to permit persons to whom the
+* Software is furnished to do so, subject to the following conditions:
 *
-* INTEL MAKES NO WARRANTY OF ANY KIND REGARDING THE CODE.  THIS CODE IS
-* LICENSED ON AN "AS IS" BASIS AND INTEL WILL NOT PROVIDE ANY SUPPORT,
-* ASSISTANCE, INSTALLATION, TRAINING OR OTHER SERVICES.  INTEL DOES NOT
-* PROVIDE ANY UPDATES, ENHANCEMENTS OR EXTENSIONS.  INTEL SPECIFICALLY
-* DISCLAIMS ANY WARRANTY OF MERCHANTABILITY, NONINFRINGEMENT, FITNESS FOR ANY
-* PARTICULAR PURPOSE, OR ANY OTHER WARRANTY.  Intel disclaims all liability,
-* including liability for infringement of any proprietary rights, relating to
-* use of the code. No license, express or implied, by estoppel or otherwise,
-* to any intellectual property rights is granted herein.
+* The above copyright notice and this permission notice shall be included
+* in all copies or substantial portions of the Software.
 *
-*
-* File Name  : vphal_render_fast1ton.cpp
-*
-* Abstract   : Video Surface multi scaling output Video Processing
-*
-* Environment: linux
-*
-* Notes      : This module contains video surface multi scaling output definitions
-*              for VPHAL
-*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+* OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+* OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+* ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+* OTHER DEALINGS IN THE SOFTWARE.
 */
 //!
 //! \file     vphal_render_fast1ton.cpp
 //! \brief    Multi scaling output Surface alignment as 16 or non-16 bytes
 //! \details  Unified VP HAL multi scaling output Surface 16 or no-16 bytes alignment module interfaces
 //!
+
 #include "vphal_render_fast1ton.h"
 #include "vphal_debug.h"
 #include "vpkrnheader.h"
@@ -111,7 +108,7 @@ MOS_STATUS VpHal_Fast1toNLoadStaticData(
         {
             WalkerStatic.DW4.Dst_Index0      = FAST1TON_DST_INDEX0;
             WalkerStatic.DW10.Dst_16Aligned |= ALIGN16_DST0;
-#if defined(LINUX)
+#if defined(LINUX) && !defined(WDDM_LINUX)
             WalkerStatic.DW10.Dst_pitch0     = pFast1toNState->pTarget[0]->OsResource.iPitch;
             WalkerStatic.DW12.Dst_UVOffset0  = pFast1toNState->pTarget[0]->OsResource.iHeight;
 #endif
@@ -134,7 +131,7 @@ MOS_STATUS VpHal_Fast1toNLoadStaticData(
         {
             WalkerStatic.DW6.Dst_Index1      = FAST1TON_DST_INDEX1;
             WalkerStatic.DW10.Dst_16Aligned |= ALIGN16_DST1;
-#if defined(LINUX)
+#if defined(LINUX) && !defined(WDDM_LINUX)
             WalkerStatic.DW11.Dst_pitch1     = pFast1toNState->pTarget[1]->OsResource.iPitch;
             WalkerStatic.DW12.Dst_UVOffset1  = pFast1toNState->pTarget[1]->OsResource.iHeight;
 #endif
@@ -157,7 +154,7 @@ MOS_STATUS VpHal_Fast1toNLoadStaticData(
         {
             WalkerStatic.DW8.Dst_Index2      = FAST1TON_DST_INDEX2;
             WalkerStatic.DW10.Dst_16Aligned |= ALIGN16_DST2;
-#if defined(LINUX)
+#if defined(LINUX) && !defined(WDDM_LINUX)
             WalkerStatic.DW11.Dst_pitch2     = pFast1toNState->pTarget[2]->OsResource.iPitch;
             WalkerStatic.DW13.Dst_UVOffset2  = pFast1toNState->pTarget[2]->OsResource.iHeight;
 #endif
@@ -1017,7 +1014,7 @@ MOS_STATUS VpHal_Fast1toNSetupSurfaceStates(
 
     SurfaceParams.bAVS              = true;
     SurfaceParams.Boundary          = RENDERHAL_SS_BOUNDARY_SRCRECT;
-    SurfaceParams.bRenderTarget     = false;
+    SurfaceParams.isOutput     = false;
     SurfaceParams.MemObjCtl         =
         pFast1toNState->SurfMemObjCtl.SourceSurfMemObjCtl;
     SurfaceParams.Type              = RENDERHAL_SURFACE_TYPE_ADV_G9;
@@ -1038,7 +1035,7 @@ MOS_STATUS VpHal_Fast1toNSetupSurfaceStates(
     SurfaceParams.MemObjCtl         =
         pFast1toNState->SurfMemObjCtl.TargetSurfMemObjCtl;
     SurfaceParams.Type              = pRenderHal->SurfaceTypeDefault;
-    SurfaceParams.bRenderTarget     = true;
+    SurfaceParams.isOutput     = true;
     SurfaceParams.bAVS              = false;
     SurfaceParams.Boundary          = RENDERHAL_SS_BOUNDARY_DSTRECT;
 
@@ -1050,7 +1047,7 @@ MOS_STATUS VpHal_Fast1toNSetupSurfaceStates(
             format   = pFast1toNState->pTarget[index]->Format;
             width    = pFast1toNState->pTarget[index]->dwWidth;
             pFast1toNState->pTarget[index]->Format  = Format_RAW;
-#if defined(LINUX)
+#if defined(LINUX) && !defined(WDDM_LINUX)
             pFast1toNState->pTarget[index]->dwWidth = (pFast1toNState->pTarget[index]->dwHeight * pFast1toNState->pTarget[index]->OsResource.iPitch) * 3/2;
 #endif
             pFast1toNState->pTarget[index]->dwWidth = MOS_ALIGN_CEIL(pFast1toNState->pTarget[index]->dwWidth, 128);

@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2015-2020, Intel Corporation
+* Copyright (c) 2015-2022, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -31,7 +31,7 @@
 #include "media_user_settings_mgr_g12.h"
 #include "mhw_mi_g12_X.h"
 #include "hal_oca_interface.h"
-
+#include "mhw_mi_itf.h"
 
 // H2S Manual Mode Coef
 static const uint16_t g_Hdr_ColorCorrect_EOTF_SMPTE_ST2084_Input_g12[HDR_OETF_1DLUT_POINT_NUMBER] =
@@ -688,6 +688,7 @@ MOS_STATUS MhwVeboxInterfaceG12::setVeboxPrologCmd(
 {
     MOS_STATUS                            eStatus = MOS_STATUS_SUCCESS;
     uint64_t                              auxTableBaseAddr = 0;
+    std::shared_ptr<mhw::mi::Itf>         miItf = nullptr;
 
     MHW_RENDERHAL_CHK_NULL(mhwMiInterface);
     MHW_RENDERHAL_CHK_NULL(cmdBuffer);
@@ -697,16 +698,34 @@ MOS_STATUS MhwVeboxInterfaceG12::setVeboxPrologCmd(
 
     if (auxTableBaseAddr)
     {
-        MHW_MI_LOAD_REGISTER_IMM_PARAMS lriParams;
-        MOS_ZeroMemory(&lriParams, sizeof(MHW_MI_LOAD_REGISTER_IMM_PARAMS));
+        miItf = std::static_pointer_cast<mhw::mi::Itf>(mhwMiInterface->GetNewMiInterface());
 
-        lriParams.dwRegister = MhwMiInterfaceG12::m_mmioVe0AuxTableBaseLow;
-        lriParams.dwData = (auxTableBaseAddr & 0xffffffff);
-        MHW_RENDERHAL_CHK_STATUS(mhwMiInterface->AddMiLoadRegisterImmCmd(cmdBuffer, &lriParams));
+        if (miItf)
+        {
+            auto &params             = miItf->MHW_GETPAR_F(MI_LOAD_REGISTER_IMM)();
+            params                   = {};
+            params.dwRegister        = miItf->GetMmioInterfaces(mhw::mi::MHW_MMIO_VE0_AUX_TABLE_BASE_LOW);//mhw::mi::m_mmioVe0AuxTableBaseLow;
+            params.dwData            = (auxTableBaseAddr & 0xffffffff);
+            miItf->MHW_ADDCMD_F(MI_LOAD_REGISTER_IMM)(cmdBuffer);
 
-        lriParams.dwRegister = MhwMiInterfaceG12::m_mmioVe0AuxTableBaseHigh;
-        lriParams.dwData = ((auxTableBaseAddr >> 32) & 0xffffffff);
-        MHW_RENDERHAL_CHK_STATUS(mhwMiInterface->AddMiLoadRegisterImmCmd(cmdBuffer, &lriParams));
+            params.dwRegister        = miItf->GetMmioInterfaces(mhw::mi::MHW_MMIO_VE0_AUX_TABLE_BASE_HIGH); //mhw::mi::m_mmioVe0AuxTableBaseHigh;
+            params.dwData            = ((auxTableBaseAddr >> 32) & 0xffffffff);
+            miItf->MHW_ADDCMD_F(MI_LOAD_REGISTER_IMM)(cmdBuffer);
+        }
+        else
+        {
+            MHW_MI_LOAD_REGISTER_IMM_PARAMS lriParams;
+            MOS_ZeroMemory(&lriParams, sizeof(MHW_MI_LOAD_REGISTER_IMM_PARAMS));
+
+            lriParams.dwRegister = MhwMiInterfaceG12::m_mmioVe0AuxTableBaseLow;
+            lriParams.dwData = (auxTableBaseAddr & 0xffffffff);
+            MHW_RENDERHAL_CHK_STATUS(mhwMiInterface->AddMiLoadRegisterImmCmd(cmdBuffer, &lriParams));
+
+            lriParams.dwRegister = MhwMiInterfaceG12::m_mmioVe0AuxTableBaseHigh;
+            lriParams.dwData = ((auxTableBaseAddr >> 32) & 0xffffffff);
+            MHW_RENDERHAL_CHK_STATUS(mhwMiInterface->AddMiLoadRegisterImmCmd(cmdBuffer, &lriParams));
+        }
+
     }
 
 finish:
@@ -1040,6 +1059,9 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxState(
     cmd.DW1.ForwardGammaCorrectionEnable = pVeboxMode->ForwardGammaCorrectionEnable;
     cmd.DW1.HdrEnable                    = pVeboxMode->Hdr1DLutEnable;
     cmd.DW1.Fp16ModeEnable               = pVeboxMode->Fp16ModeEnable;
+    cmd.DW1.StateSurfaceControlBits      = (pOsInterface->pfnCachePolicyGetMemoryObject(
+                                            MOS_MP_RESOURCE_USAGE_DEFAULT,
+                                            pOsInterface->pfnGetGmmClientContext(pOsInterface))).DwordValue;
 
     cmd.DW17.EncDataControlFor3DLUT       = 0;
 
@@ -1106,6 +1128,18 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxDiIecp(
             if (pVeboxDiIecpCmdParams->CurInputSurfMMCState == MOS_MEMCOMP_RC)
             {
                 pSurfCtrlBits->DW0.CompressionType = pSurfCtrlBits->MEMORY_COMPRESSION_TYPE_RENDER_COMPRESSION_ENABLE;
+            }
+            switch (pVeboxDiIecpCmdParams->pOsResCurrInput->TileType)
+            {
+            case MOS_TILE_YF:
+                pSurfCtrlBits->DW0.TiledResourceModeForOutputFrameSurfaceBaseAddress = TRMODE_TILEYF;
+                break;
+            case MOS_TILE_YS:
+                pSurfCtrlBits->DW0.TiledResourceModeForOutputFrameSurfaceBaseAddress = TRMODE_TILEYS;
+                break;
+            default:
+                pSurfCtrlBits->DW0.TiledResourceModeForOutputFrameSurfaceBaseAddress = TRMODE_NONE;
+                break;
             }
         }
         MOS_ZeroMemory(&ResourceParams, sizeof(ResourceParams));
@@ -1398,7 +1432,69 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxGamutState(
 
     // Initialize the Gamut_Expansion_Gamma_Correction.
     *pVeboxGEGammaCorrection = VeboxGEGammaCorrection;
-    if (pVeboxGamutParams->GExpMode != MHW_GAMUT_MODE_NONE)
+    if (pVeboxGamutParams->bColorBalance)
+    {
+        // Need to convert YUV input to RGB before GE
+        pIecpState->CscState.DW0.TransformEnable = true;
+        if (pVeboxGamutParams->ColorSpace == MHW_CSpace_BT601 ||
+            pVeboxGamutParams->ColorSpace == MHW_CSpace_xvYCC601 ||
+            pVeboxGamutParams->ColorSpace == MHW_CSpace_BT601_FullRange)
+        {
+            pIecpState->CscState.DW0.C0          = 76309;
+            pIecpState->CscState.DW1.C1          = 0;
+            pIecpState->CscState.DW2.C2          = 104597;
+            pIecpState->CscState.DW3.C3          = 76309;
+            pIecpState->CscState.DW4.C4          = MOS_BITFIELD_VALUE((uint32_t)-25675, 19);
+            pIecpState->CscState.DW5.C5          = MOS_BITFIELD_VALUE((uint32_t)-53279, 19);
+            pIecpState->CscState.DW6.C6          = 76309;
+            pIecpState->CscState.DW7.C7          = 132201;
+            pIecpState->CscState.DW8.C8          = 0;
+            pIecpState->CscState.DW9.OffsetIn1   = MOS_BITFIELD_VALUE((uint32_t)-2048, 16);
+            pIecpState->CscState.DW9.OffsetOut1  = 0;
+            pIecpState->CscState.DW10.OffsetIn2  = MOS_BITFIELD_VALUE((uint32_t)-16384, 16);
+            pIecpState->CscState.DW10.OffsetOut2 = 0;
+            pIecpState->CscState.DW11.OffsetIn3  = MOS_BITFIELD_VALUE((uint32_t)-16384, 16);
+            pIecpState->CscState.DW11.OffsetOut3 = 0;
+        }
+        else if (pVeboxGamutParams->ColorSpace == MHW_CSpace_BT709 ||
+                 pVeboxGamutParams->ColorSpace == MHW_CSpace_xvYCC709 ||
+                 pVeboxGamutParams->ColorSpace == MHW_CSpace_BT709_FullRange)
+        {
+            pIecpState->CscState.DW0.C0          = 76309;
+            pIecpState->CscState.DW1.C1          = 0;
+            pIecpState->CscState.DW2.C2          = 117489;
+            pIecpState->CscState.DW3.C3          = 76309;
+            pIecpState->CscState.DW4.C4          = MOS_BITFIELD_VALUE((uint32_t)-13975, 19);
+            pIecpState->CscState.DW5.C5          = MOS_BITFIELD_VALUE((uint32_t)-34925, 19);
+            pIecpState->CscState.DW6.C6          = 76309;
+            pIecpState->CscState.DW7.C7          = 138438;
+            pIecpState->CscState.DW8.C8          = 0;
+            pIecpState->CscState.DW9.OffsetIn1   = MOS_BITFIELD_VALUE((uint32_t)-2048, 16);
+            pIecpState->CscState.DW9.OffsetOut1  = 0;
+            pIecpState->CscState.DW10.OffsetIn2  = MOS_BITFIELD_VALUE((uint32_t)-16384, 16);
+            pIecpState->CscState.DW10.OffsetOut2 = 0;
+            pIecpState->CscState.DW11.OffsetIn3  = MOS_BITFIELD_VALUE((uint32_t)-16384, 16);
+            pIecpState->CscState.DW11.OffsetOut3 = 0;
+        }
+        else
+        {
+            MHW_ASSERTMESSAGE("Unknown primary");
+        }
+
+        pGamutState->DW0.GlobalModeEnable = true;
+        pGamutState->DW1.CmW              = 1023;
+
+        pGamutState->DW1.C0 = pVeboxGamutParams->Matrix[0][0];
+        pGamutState->DW0.C1 = pVeboxGamutParams->Matrix[0][1];
+        pGamutState->DW3.C2 = pVeboxGamutParams->Matrix[0][2];
+        pGamutState->DW2.C3 = pVeboxGamutParams->Matrix[1][0];
+        pGamutState->DW5.C4 = pVeboxGamutParams->Matrix[1][1];
+        pGamutState->DW4.C5 = pVeboxGamutParams->Matrix[1][2];
+        pGamutState->DW7.C6 = pVeboxGamutParams->Matrix[2][0];
+        pGamutState->DW6.C7 = pVeboxGamutParams->Matrix[2][1];
+        pGamutState->DW8.C8 = pVeboxGamutParams->Matrix[2][2];
+    }
+    else if (pVeboxGamutParams->GExpMode != MHW_GAMUT_MODE_NONE)
     {
         // Need to convert YUV input to RGB before GE
         pIecpState->CscState.DW0.TransformEnable = true;
@@ -1480,8 +1576,7 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxGamutState(
             pIecpState->CscState.DW0.YuvChannelSwap = true;
         }
         if (pVeboxGamutParams->ColorSpace == MHW_CSpace_BT601 ||
-            pVeboxGamutParams->ColorSpace == MHW_CSpace_xvYCC601 ||
-            pVeboxGamutParams->ColorSpace == MHW_CSpace_BT601_FullRange)
+            pVeboxGamutParams->ColorSpace == MHW_CSpace_xvYCC601)
         {
             pIecpState->CscState.DW0.C0          = 76309;
             pIecpState->CscState.DW1.C1          = 0;
@@ -1499,9 +1594,26 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxGamutState(
             pIecpState->CscState.DW11.OffsetIn3  = MOS_BITFIELD_VALUE((uint32_t)-16384, 16);
             pIecpState->CscState.DW11.OffsetOut3 = 0;
         }
+        else if (pVeboxGamutParams->ColorSpace == MHW_CSpace_BT601_FullRange)
+        {
+            pIecpState->CscState.DW0.C0          = 65536;
+            pIecpState->CscState.DW1.C1          = 0;
+            pIecpState->CscState.DW2.C2          = 91881;
+            pIecpState->CscState.DW3.C3          = 65536;
+            pIecpState->CscState.DW4.C4          = MOS_BITFIELD_VALUE((uint32_t)-22553, 19);
+            pIecpState->CscState.DW5.C5          = MOS_BITFIELD_VALUE((uint32_t)-46801, 19);
+            pIecpState->CscState.DW6.C6          = 65536;
+            pIecpState->CscState.DW7.C7          = 116130;
+            pIecpState->CscState.DW8.C8          = 0;
+            pIecpState->CscState.DW9.OffsetIn1   = 0;
+            pIecpState->CscState.DW9.OffsetOut1  = 0;
+            pIecpState->CscState.DW10.OffsetIn2  = MOS_BITFIELD_VALUE((uint32_t)-16384, 16);
+            pIecpState->CscState.DW10.OffsetOut2 = 0;
+            pIecpState->CscState.DW11.OffsetIn3  = MOS_BITFIELD_VALUE((uint32_t)-16384, 16);
+            pIecpState->CscState.DW11.OffsetOut3 = 0;
+        }
         else if (pVeboxGamutParams->ColorSpace == MHW_CSpace_BT709 ||
-                 pVeboxGamutParams->ColorSpace == MHW_CSpace_xvYCC709 ||
-                 pVeboxGamutParams->ColorSpace == MHW_CSpace_BT709_FullRange)
+                 pVeboxGamutParams->ColorSpace == MHW_CSpace_xvYCC709)
         {
             pIecpState->CscState.DW0.C0          = 76309;
             pIecpState->CscState.DW1.C1          = 0;
@@ -1519,7 +1631,26 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxGamutState(
             pIecpState->CscState.DW11.OffsetIn3  = MOS_BITFIELD_VALUE((uint32_t)-16384, 16);
             pIecpState->CscState.DW11.OffsetOut3 = 0;
         }
-        else if (pVeboxGamutParams->ColorSpace == MHW_CSpace_BT2020)
+        else if (pVeboxGamutParams->ColorSpace == MHW_CSpace_BT709_FullRange)
+        {
+            pIecpState->CscState.DW0.C0          = 65536;
+            pIecpState->CscState.DW1.C1          = 0;
+            pIecpState->CscState.DW2.C2          = 103206;
+            pIecpState->CscState.DW3.C3          = 65536;
+            pIecpState->CscState.DW4.C4          = MOS_BITFIELD_VALUE((uint32_t)-12277, 19);
+            pIecpState->CscState.DW5.C5          = MOS_BITFIELD_VALUE((uint32_t)-30679, 19);
+            pIecpState->CscState.DW6.C6          = 65536;
+            pIecpState->CscState.DW7.C7          = 121609;
+            pIecpState->CscState.DW8.C8          = 0;
+            pIecpState->CscState.DW9.OffsetIn1   = 0;
+            pIecpState->CscState.DW9.OffsetOut1  = 0;
+            pIecpState->CscState.DW10.OffsetIn2  = MOS_BITFIELD_VALUE((uint32_t)-16384, 16);
+            pIecpState->CscState.DW10.OffsetOut2 = 0;
+            pIecpState->CscState.DW11.OffsetIn3  = MOS_BITFIELD_VALUE((uint32_t)-16384, 16);
+            pIecpState->CscState.DW11.OffsetOut3 = 0;
+        }
+        else if (pVeboxGamutParams->ColorSpace == MHW_CSpace_BT2020 ||
+                 pVeboxGamutParams->ColorSpace == MHW_CSpace_BT2020_FullRange)
         {
             VeboxInterface_BT2020YUVToRGB(m_veboxHeap, pVeboxIecpParams, pVeboxGamutParams);
         }
@@ -1612,20 +1743,40 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxGamutState(
             MHW_ASSERTMESSAGE("Invalid OutputGammaValue");
         }
 
-        for (i = 0; i < 255; i++)
+        if ((pVeboxGamutParams->InputGammaValue == MHW_GAMMA_1P0) && (pVeboxGamutParams->OutputGammaValue == MHW_GAMMA_1P0))
         {
-            usGE_Values[i][0] = 256 * i;
-            usGE_Values[i][1] =
-            usGE_Values[i][2] =
-            usGE_Values[i][3] = (uint16_t)MOS_F_ROUND(pow((double)((double)i / 256), dInverseGamma) * 65536);
+            for (i = 0; i < 256; i++)
+            {
+                usGE_Values[i][0] = 257 * i;
+                usGE_Values[i][1] =
+                usGE_Values[i][2] =
+                usGE_Values[i][3] = 257 * i;
 
-            usGE_Values[i][4] = 256 * i;
-            usGE_Values[i][5] =
-            usGE_Values[i][6] =
-            usGE_Values[i][7] = (uint16_t)MOS_F_ROUND(pow((double)((double)i / 256), 1 / dForwardGamma) * 65536);
+                usGE_Values[i][4] = 257 * i;
+                usGE_Values[i][5] =
+                usGE_Values[i][6] =
+                usGE_Values[i][7] = 257 * i;
+            }
+            // Copy two uint16_t to one DW (UNT32).
+            MOS_SecureMemcpy(pVeboxGEGammaCorrection, sizeof(uint32_t) * 1024, usGE_Values, sizeof(uint16_t) * 8 * 256);
         }
-        // Copy two uint16_t to one DW (UNT32).
-        MOS_SecureMemcpy(pVeboxGEGammaCorrection, sizeof(uint32_t) * 1020, usGE_Values, sizeof(uint16_t) * 8 * 255);
+        else
+        {
+            for (i = 0; i < 255; i++)
+            {
+                usGE_Values[i][0] = 256 * i;
+                usGE_Values[i][1] =
+                usGE_Values[i][2] =
+                usGE_Values[i][3] = (uint16_t)MOS_F_ROUND(pow((double)((double)i / 256), dInverseGamma) * 65536);
+
+                usGE_Values[i][4] = 256 * i;
+                usGE_Values[i][5] =
+                usGE_Values[i][6] =
+                usGE_Values[i][7] = (uint16_t)MOS_F_ROUND(pow((double)((double)i / 256), 1 / dForwardGamma) * 65536);
+            }
+            // Copy two uint16_t to one DW (UNT32).
+            MOS_SecureMemcpy(pVeboxGEGammaCorrection, sizeof(uint32_t) * 1020, usGE_Values, sizeof(uint16_t) * 8 * 255);
+        }
     }
     else if (pVeboxGamutParams->bH2S)
     {
@@ -1916,7 +2067,6 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxDndiState(
     pVeboxDndiState->DW7.ChromaLowTemporalDifferenceThreshold          = pVeboxDndiParams->dwChromaLTDThreshold;
     pVeboxDndiState->DW7.HotPixelCountChromaV                          = m_chromaParams.dwHotPixelCountChromaV;
     pVeboxDndiState->DW7.HotPixelThresholdChromaV                      = m_chromaParams.dwHotPixelThresholdChromaV;
-    pVeboxDndiState->DW8.ChromaDenoiseMovingPixelThreshold             = m_chromaParams.dwHotPixelThresholdChromaV;
 
     pVeboxDndiState->DW9.DnyWr040 = pVeboxDndiParams->dwPixRangeWeight[0];
     pVeboxDndiState->DW9.DnyWr140 = pVeboxDndiParams->dwPixRangeWeight[1];
@@ -2174,6 +2324,11 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxIecpState(
                 &pVeboxIecpParams->CapPipeParams,
                 65536);
         }
+    }
+
+    if (pVeboxIecpParams->bFeCSCEnable)
+    {
+        MhwVeboxInterfaceGeneric<mhw_vebox_g12_X>::SetVeboxIecpStateFecsc(&pVeboxIecpState->FrontEndCsc, pVeboxIecpParams);
     }
 
     // Enable Back End CSC for capture pipeline or Vebox output pipe
@@ -2759,6 +2914,8 @@ MOS_STATUS MhwVeboxInterfaceG12::AdjustBoundary(
             (uint32_t)pSurfaceParam->rcSrc.right,
             *pdwSurfaceHeight,
             *pdwSurfaceWidth);
+        MT_LOG5(MT_VP_MHW_VE_ADJUST_SURFPARAM, MT_NORMAL, MT_VP_RENDER_VE_CROPPING, 1, MT_RECT_BOTTOM, pSurfaceParam->rcSrc.bottom, MT_RECT_RIGHT, pSurfaceParam->rcSrc.right,
+            MT_SURF_HEIGHT, *pdwSurfaceHeight, MT_SURF_WIDTH, *pdwSurfaceWidth);
     }
     else
     {
@@ -2845,6 +3002,12 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxTilingConvert(
     MOS_ZeroMemory(&veboxInputSurfCtrlBits, sizeof(veboxInputSurfCtrlBits));
     MOS_ZeroMemory(&veboxOutputSurfCtrlBits, sizeof(veboxOutputSurfCtrlBits));
 
+    veboxInputSurfCtrlBits.DW0.IndexToMemoryObjectControlStateMocsTables =
+    veboxOutputSurfCtrlBits.DW0.IndexToMemoryObjectControlStateMocsTables =
+        (m_osInterface->pfnCachePolicyGetMemoryObject(
+            MOS_MP_RESOURCE_USAGE_DEFAULT,
+            m_osInterface->pfnGetGmmClientContext(m_osInterface))).Gen12.Index;
+
     // Set Input surface compression status
     if (inSurParams->CompressionMode != MOS_MMC_DISABLED)
     {
@@ -2881,15 +3044,15 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxTilingConvert(
 
         if (outSurParams->CompressionMode != MOS_MMC_DISABLED)
         {
-            veboxInputSurfCtrlBits.DW0.MemoryCompressionEnable = true;
+            veboxOutputSurfCtrlBits.DW0.MemoryCompressionEnable = true;
 
             if (outSurParams->CompressionMode == MOS_MMC_RC)
             {
-                veboxInputSurfCtrlBits.DW0.CompressionType = 1;
+                veboxOutputSurfCtrlBits.DW0.CompressionType = 1;
             }
             else
             {
-                veboxInputSurfCtrlBits.DW0.CompressionType = 0;
+                veboxOutputSurfCtrlBits.DW0.CompressionType = 0;
             }
         }
 
@@ -2923,6 +3086,7 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxTilingConvert(
     }
 
     MOS_ZeroMemory(&ResourceParams, sizeof(MHW_RESOURCE_PARAMS));
+    InitMocsParams(ResourceParams, &cmd.DW1_2.Value[0], 1, 6);
     ResourceParams.presResource = inputSurface;
     ResourceParams.HwCommandType = MOS_VEBOX_TILING_CONVERT;
 
@@ -2934,6 +3098,7 @@ MOS_STATUS MhwVeboxInterfaceG12::AddVeboxTilingConvert(
     MHW_CHK_STATUS(pfnAddResourceToCmd(m_osInterface, cmdBuffer, &ResourceParams));
 
     MOS_ZeroMemory(&ResourceParams, sizeof(MHW_RESOURCE_PARAMS));
+    InitMocsParams(ResourceParams, &cmd.DW3_4.Value[0], 1, 6);
 
     if (outputSurface)
     {

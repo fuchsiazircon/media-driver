@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -56,6 +56,7 @@
 #define CODECHAL_ENCODE_VP9_PIC_STATE_BUFFER_SIZE_PER_PASS      192 // 42 DWORDs for Pic State one uint32_t for BB End + 5 uint32_tS reserved to make it aligned for kernel read
 #define CODECHAL_ENCODE_VP9_MIN_TILE_SIZE_WIDTH                 256
 #define CODECHAL_ENCODE_VP9_MIN_TILE_SIZE_HEIGHT                128
+#define CODECHAL_ENCODE_VP9_NUM_MAX_L0_REF                      3
 #define CODECHAL_ENCODE_VP9_HUC_SUPERFRAME_PASS                 2
 #define CODECHAL_ENCODE_VP9_REF_SEGMENT_DISABLED                0xFF
 #define CODECHAL_ENCODE_VP9_BRC_MAX_NUM_OF_PASSES               4
@@ -70,10 +71,6 @@
 #define CODECHAL_VDENC_VP9_BRC_HUC_STATUS_ARITHMETIC_OVERFLOW_ERROR_MASK (1 << 27)
 #define CODECHAL_VDENC_VP9_BRC_HUC_STATUS_MEMORY_ACCESS_ERROR_MASK       (1 << 26)
 #define CODECHAL_VDENC_VP9_BRC_HUC_STATUS_DMEM_ERROR_MASK                (1 << 24)
-
-#define __MEDIA_USER_FEATURE_VALUE_VP9_ENCODE_ENABLE_BRC_DLL                 5158
-#define __MEDIA_USER_FEATURE_VALUE_VP9_ENCODE_BRC_DLL_PATH                   5159
-#define __MEDIA_USER_FEATURE_VALUE_VP9_ENCODE_ENABLE_BRC_DLL_CUSTOMPATH      5160
 
 #define VP9SWBRCLIB  "VP9BRCDLL.dll"
 
@@ -401,7 +398,7 @@ public:
     struct HucBrcBuffers
     {
         MOS_RESOURCE           resBrcHistoryBuffer;
-        MOS_RESOURCE           resBrcConstantDataBuffer;
+        MOS_RESOURCE           resBrcConstantDataBuffer[2]; // 0 == I, 1 == P
         MOS_RESOURCE           resBrcMsdkPakBuffer;
         MOS_RESOURCE           resBrcMbEncCurbeWriteBuffer;
         MOS_RESOURCE           resMbEncAdvancedDsh;
@@ -1766,7 +1763,7 @@ public:
     uint16_t                                    m_vdencPictureState2ndLevelBBIndex = 0;
     MOS_RESOURCE                                m_resVdencDysPictureState2NdLevelBatchBuffer;
     MOS_RESOURCE                                m_resVdencBrcInitDmemBuffer;
-    MOS_RESOURCE                                m_resVdencBrcUpdateDmemBuffer[3];
+    MOS_RESOURCE                                m_resVdencBrcUpdateDmemBuffer[3][CODECHAL_VP9_ENCODE_RECYCLED_BUFFER_NUM];
     MOS_RESOURCE                                m_resVdencDataExtensionBuffer;
     CODECHAL_ENCODE_BUFFER                      m_resPakcuLevelStreamoutData;
     CODECHAL_ENCODE_BUFFER                      m_resPakSliceLevelStreamutData;
@@ -1777,6 +1774,8 @@ public:
     uint8_t                                     m_chromaFormat = 0;
     uint32_t                                    m_sizeOfSseSrcPixelRowStoreBufferPerLcu = 0;
     PCODECHAL_CMD_INITIALIZER                   m_hucCmdInitializer = nullptr;
+
+    bool                                        m_initBrcConstantDataBuffer = false;
 
 protected:
     //!
@@ -1970,6 +1969,10 @@ public:
     //!            MOS_STATUS_SUCCESS if success, else fail reason
     //!
     MOS_STATUS InitBrcConstantBuffer(
+        PMOS_RESOURCE brcConstResource,
+        uint16_t pictureCodingType);
+
+    PMOS_RESOURCE GetBrcConstantBuffer(
         PMOS_RESOURCE brcConstResource,
         uint16_t pictureCodingType);
 

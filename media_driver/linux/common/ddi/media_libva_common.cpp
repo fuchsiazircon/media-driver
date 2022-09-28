@@ -245,16 +245,25 @@ PDDI_MEDIA_SURFACE DdiMedia_ReplaceSurfaceWithVariant(PDDI_MEDIA_SURFACE surface
     {
         return nullptr;
     }
+
+    DdiMediaUtil_LockMutex(&mediaCtx->BufferMutex);
     PDDI_MEDIA_SURFACE_HEAP_ELEMENT  surfaceElement = (PDDI_MEDIA_SURFACE_HEAP_ELEMENT)surface->pMediaCtx->pSurfaceHeap->pHeapBase;
+    DdiMediaUtil_UnLockMutex(&mediaCtx->BufferMutex);
     if (nullptr == surfaceElement)
     {
         return nullptr;
     }
+    DdiMediaUtil_LockMutex(&mediaCtx->BufferMutex);
     surfaceElement += vaID;
+    DdiMediaUtil_UnLockMutex(&mediaCtx->BufferMutex);
+
     aligned_format = surface->format;
     switch (surface->format)
     {
         case Media_Format_AYUV:
+#if VA_CHECK_VERSION(1, 13, 0)
+        case Media_Format_XYUV:
+#endif
             aligned_width = MOS_ALIGN_CEIL(surface->iWidth, 128);
             aligned_height = MOS_ALIGN_CEIL(surface->iHeight * 3 / 4, 64);
             break;
@@ -311,7 +320,11 @@ PDDI_MEDIA_SURFACE DdiMedia_ReplaceSurfaceWithVariant(PDDI_MEDIA_SURFACE surface
         return surface;
     }
     //replace the surface
+    DdiMediaUtil_LockMutex(&mediaCtx->BufferMutex);
+    surfaceElement = (PDDI_MEDIA_SURFACE_HEAP_ELEMENT)surface->pMediaCtx->pSurfaceHeap->pHeapBase;
+    surfaceElement += vaID;
     surfaceElement->pSurface = dstSurface;
+    DdiMediaUtil_UnLockMutex(&mediaCtx->BufferMutex);
     //FreeSurface
     DdiMediaUtil_FreeSurface(surface);
     MOS_FreeMemory(surface);

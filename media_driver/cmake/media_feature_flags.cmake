@@ -19,7 +19,11 @@
 # OTHER DEALINGS IN THE SOFTWARE.
 
 
+<<<<<<< HEAD   (b933a9 [magma] Switch to magma_map_buffer)
 if(${PLATFORM} STREQUAL "linux" OR ${PLATFORM} STREQUAL "Fuchsia")
+=======
+if(${PLATFORM} STREQUAL "linux" AND NOT CMAKE_WDDM_LINUX)
+>>>>>>> BRANCH (a825be [Media Common] [VP] resource driver cache setting)
     include(${MEDIA_DRIVER_CMAKE}/linux/media_feature_flags_linux.cmake)
 else()
     include(${MEDIA_EXT_CMAKE}/ext/media_feature_flags_ext.cmake OPTIONAL)

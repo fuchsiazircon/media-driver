@@ -1,3 +1,4 @@
+<<<<<<< HEAD   (b933a9 [magma] Switch to magma_map_buffer)
 /*
 * Copyright (c) 2009-2020, Intel Corporation
 *
@@ -943,3 +944,5 @@ MOS_LINUX_BO * Mos_GetBadCommandBuffer_Linux(
 #endif
 
 #endif // __MOS_OS_SPECIFIC_H__
+=======
+>>>>>>> BRANCH (a825be [Media Common] [VP] resource driver cache setting)

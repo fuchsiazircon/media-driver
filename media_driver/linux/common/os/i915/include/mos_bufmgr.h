@@ -1,5 +1,5 @@
 /*
- * Copyright © 2008-2018 Intel Corporation
+ * Copyright © 2008-2021 Intel Corporation
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
  * copy of this software and associated documentation files (the "Software"),
@@ -38,10 +38,17 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "libdrm_macros.h"
+#include "igfxfmid.h"
 
 #define S_SUCCESS 0
 #define mos_safe_free(p)        \
         if(p) free(p);          \
+
+#define CHK_CONDITION(condition, _str, _ret)    \
+    if (condition) {                            \
+        fprintf(stderr, _str);                  \
+        return _ret;                            \
+    }
 
 struct drm_clip_rect;
 struct mos_bufmgr;
@@ -53,10 +60,23 @@ typedef struct mos_bufmgr MOS_BUFMGR;
 
 #include "mos_os_specific.h"
 
+enum mos_memory_zone {
+   MEMZONE_SYS,
+   MEMZONE_DEVICE,
+   MEMZONE_PRIME, //for imported PRIME buffers
+   MEMZONE_COUNT,
+};
+
 #define MEMZONE_SYS_START     (1ull << 16)
 #define MEMZONE_DEVICE_START  (1ull << 40)
+#define MEMZONE_SYS_SIZE      (MEMZONE_DEVICE_START - MEMZONE_SYS_START)
+#define MEMZONE_DEVICE_SIZE   (1ull << 40)
+#define MEMZONE_PRIME_START   (MEMZONE_DEVICE_START + MEMZONE_DEVICE_SIZE)
+#define MEMZONE_PRIME_SIZE    (1ull << 40)
 #define MEMZONE_TOTAL         (1ull << 48)
 #define PAGE_SIZE_64K         (1ull << 16)
+#define PAGE_SIZE_1M          (1ull << 20)
+#define PAGE_SIZE_2M          (1ull << 21)
 #define PAGE_SIZE_4G          (1ull << 32)
 #define ARRAY_INIT_SIZE       5
 
@@ -159,10 +179,6 @@ void mos_bo_unreference(struct mos_linux_bo *bo);
 int mos_bo_map(struct mos_linux_bo *bo, int write_enable);
 int mos_bo_unmap(struct mos_linux_bo *bo);
 
-int mos_bo_subdata(struct mos_linux_bo *bo, unsigned long offset,
-             unsigned long size, const void *data);
-int mos_bo_get_subdata(struct mos_linux_bo *bo, unsigned long offset,
-                 unsigned long size, void *data);
 void mos_bo_wait_rendering(struct mos_linux_bo *bo);
 
 void mos_bufmgr_set_debug(struct mos_bufmgr *bufmgr, int enable_debug);
@@ -198,6 +214,7 @@ int mos_bo_madvise(struct mos_linux_bo *bo, int madv);
 int mos_bo_use_48b_address_range(struct mos_linux_bo *bo, uint32_t enable);
 void mos_bo_set_object_async(struct mos_linux_bo *bo);
 void mos_bo_set_exec_object_async(struct mos_linux_bo *bo, struct mos_linux_bo *target_bo);
+void mos_bo_set_object_capture(struct mos_linux_bo *bo);
 int mos_bo_set_softpin(struct mos_linux_bo *bo);
 int mos_bo_add_softpin_target(struct mos_linux_bo *bo, struct mos_linux_bo *target_bo, bool write_flag);
 
@@ -213,7 +230,7 @@ struct mos_linux_bo *mos_bo_gem_create_from_name(struct mos_bufmgr *bufmgr,
                         unsigned int handle);
 void mos_bufmgr_gem_enable_reuse(struct mos_bufmgr *bufmgr);
 void mos_bufmgr_gem_enable_fenced_relocs(struct mos_bufmgr *bufmgr);
-void mos_bufmgr_gem_enable_softpin(struct mos_bufmgr *bufmgr);
+void mos_bufmgr_gem_enable_softpin(struct mos_bufmgr *bufmgr, bool va1m_align);
 void mos_bufmgr_gem_set_vma_cache_size(struct mos_bufmgr *bufmgr,
                          int limit);
 int mos_bufmgr_gem_get_memory_info(struct mos_bufmgr *bufmgr, char *info, uint32_t length);
@@ -371,6 +388,7 @@ int mos_get_slice_mask(int fd, unsigned int *slice_mask);
 uint8_t mos_switch_off_n_bits(uint8_t in_mask, int n);
 unsigned int mos_hweight8(uint8_t w);
 int mos_query_device_blob(int fd, MEDIA_SYSTEM_INFO* gfx_info);
+int mos_query_hw_ip_version(int fd, struct i915_engine_class_instance engine, void *ip_ver_info);
 
 #if defined(__cplusplus)
 extern "C" {
@@ -404,8 +422,6 @@ drm_export void mos_gem_bo_unreference_final(struct mos_linux_bo *bo, time_t tim
 drm_export int mos_gem_bo_map(struct mos_linux_bo *bo, int write_enable);
 drm_export int map_gtt(struct mos_linux_bo *bo);
 drm_export int mos_gem_bo_unmap(struct mos_linux_bo *bo);
-drm_export int mos_gem_bo_subdata(struct mos_linux_bo *bo, unsigned long offset,
-             unsigned long size, const void *data);
 
 drm_export bool mos_gem_bo_is_softpin(struct mos_linux_bo *bo);
 drm_export bool mos_gem_bo_is_exec_object_async(struct mos_linux_bo *bo);

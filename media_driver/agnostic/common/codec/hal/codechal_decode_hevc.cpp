@@ -513,7 +513,8 @@ MOS_STATUS CodechalDecodeHevc::AllocateMvTemporalBuffer(
     MOS_STATUS eStatus = MOS_STATUS_SUCCESS;
     CODECHAL_DECODE_FUNCTION_ENTER;
 
-    if (hevcMvBuffIndex == CODEC_NUM_HEVC_MV_BUFFERS)
+    // Non-mismatch order programming mode has the limiation of mv buffer num CODEC_NUM_HEVC_MV_BUFFERS
+    if (hevcMvBuffIndex == CODEC_NUM_HEVC_MV_BUFFERS && !m_osInterface->pfnIsMismatchOrderProgrammingSupported())
     {
         // Should never happen, something must be wrong
         CODECHAL_DECODE_ASSERTMESSAGE("Failed to get avaiable MV buffer.");
@@ -622,7 +623,10 @@ CodechalDecodeHevc::~CodechalDecodeHevc ()
         m_osInterface,
         &m_resSaoTileColumnBuffer);
 
-    for (uint32_t i = 0; i < CODEC_NUM_HEVC_MV_BUFFERS; i++)
+    uint32_t mvBufNum = m_osInterface->pfnIsMismatchOrderProgrammingSupported() ?
+        CODECHAL_NUM_UNCOMPRESSED_SURFACE_HEVC :
+        CODEC_NUM_HEVC_MV_BUFFERS;
+    for (uint32_t i = 0; i < mvBufNum; i++)
     {
         m_osInterface->pfnFreeResource(
             m_osInterface,
@@ -937,6 +941,12 @@ MOS_STATUS CodechalDecodeHevc::InitializeBitstreamCat ()
     // Need to make sure that pDecoderInterface->CurrPic won't update until all bitstream is copied.
     m_crrPic.PicFlags = PICTURE_INVALID;
 
+    if (m_numSlices == 0)
+    {
+        CODECHAL_DECODE_ASSERTMESSAGE("Invalid Slice Number = 0");
+        return MOS_STATUS_INVALID_PARAMETER;
+    }
+
     // Estimate Bytes in Bitstream per frame
     PCODEC_HEVC_SLICE_PARAMS hevcLastSliceParamsInFrame = m_hevcSliceParams + (m_numSlices - 1);
     m_estiBytesInBitstream                              = MOS_ALIGN_CEIL(hevcLastSliceParamsInFrame->slice_data_offset + hevcLastSliceParamsInFrame->slice_data_size, 64);
@@ -1110,6 +1120,7 @@ MOS_STATUS CodechalDecodeHevc::SetFrameStates ()
         (((m_decodeStatusBuf.m_decodeStatus->m_hucErrorStatus2 >> 32) & m_hucInterface->GetHucStatus2ImemLoadedMask()) == 0))
     {
         CODECHAL_DECODE_ASSERTMESSAGE("HuC IMEM Loaded fails");
+        MT_ERR1(MT_DEC_HEVC, MT_DEC_HUC_ERROR_STATUS2, (m_decodeStatusBuf.m_decodeStatus->m_hucErrorStatus2 >> 32));
         return MOS_STATUS_UNKNOWN;
     }
 
@@ -1292,6 +1303,18 @@ MOS_STATUS CodechalDecodeHevc::SetFrameStates ()
     m_secondField =
         CodecHal_PictureIsBottomField(m_hevcPicParams->CurrPic);
 
+    if (m_pCodechalOcaDumper)
+    {
+        m_pCodechalOcaDumper->SetHevcDecodeParam(
+            m_hevcPicParams,
+            nullptr,
+            nullptr,
+            m_hevcSliceParams,
+            nullptr,
+            m_numSlices,
+            m_shortFormatInUse);
+    }
+
     CODECHAL_DEBUG_TOOL(
         m_debugInterface->m_currPic     = m_crrPic;
         m_debugInterface->m_secondField = m_secondField;
@@ -1372,41 +1395,70 @@ MOS_STATUS CodechalDecodeHevc::SetPictureStructs()
         hevcRefList[m_currPic.FrameIdx]->RefList[i] = picParams->RefFrameList[i];
     }
 
-    if(!CodecHal_PictureIsInvalid(prevPic))
+    if(m_osInterface->pfnIsMismatchOrderProgrammingSupported())
     {
-        for(i = 0; i < CODEC_NUM_HEVC_MV_BUFFERS; i++)
+        for (i = 0; i < CODEC_MAX_NUM_REF_FRAME_HEVC; i++)
         {
-            hevcMVBufferList[i].bInUse    = false;
-            hevcMVBufferList[i].u8FrameId = 0;
-        }
-
-        //Mark Referenced frame's MV buffer as used
-        for(i = 0; i < CODEC_MAX_NUM_REF_FRAME_HEVC; i++)
-        {
-            uint8_t index = picParams->RefFrameList[i].FrameIdx;
-            if(!CodecHal_PictureIsInvalid(picParams->RefFrameList[i])
-                && index != picParams->CurrPic.FrameIdx)
+            auto frameIdx = picParams->RefFrameList[i].FrameIdx;
+            if (frameIdx != CODECHAL_NUM_UNCOMPRESSED_SURFACE_HEVC)
             {
-                if (index < CODECHAL_NUM_UNCOMPRESSED_SURFACE_HEVC)
-                {
-                    hevcMVBufferList[hevcRefList[index]->ucDMVIdx[0]].bInUse = true;
-                    hevcMVBufferList[hevcRefList[index]->ucDMVIdx[0]].u8FrameId = index;
-                }
+                hevcRefList[frameIdx]->resRefPic         = m_decodeParams.m_refFrameSurface[frameIdx].OsResource;
+                hevcRefList[frameIdx]->sFrameNumber      = (int16_t)picParams->PicOrderCntValList[i];
+                hevcRefList[frameIdx]->iFieldOrderCnt[0] = picParams->PicOrderCntValList[i];
+                hevcRefList[frameIdx]->RefPic            = picParams->RefFrameList[i];
             }
         }
     }
 
-    //Find out an unused MvBuffer for current frame
-    m_hevcMvBufferIndex = GetMvBufferIndex(
-        m_currPic.FrameIdx);
-
-    if (m_mvBufferProgrammed)
+    if (m_osInterface->pfnIsMismatchOrderProgrammingSupported())
     {
-        AllocateMvTemporalBuffer(m_hevcMvBufferIndex);
+        for (i = 0; i < CODEC_MAX_NUM_REF_FRAME_HEVC; i++)
+        {
+            auto frameIdx = picParams->RefFrameList[i].FrameIdx;
+            if (frameIdx != CODECHAL_NUM_UNCOMPRESSED_SURFACE_HEVC)
+            {
+                AllocateMvTemporalBuffer(frameIdx);
+            }
+        }
+        AllocateMvTemporalBuffer(m_currPic.FrameIdx);
+        m_hevcMvBufferIndex = m_currPic.FrameIdx;
     }
+    else
+    {
+        if (!CodecHal_PictureIsInvalid(prevPic))
+        {
+            for (i = 0; i < CODEC_NUM_HEVC_MV_BUFFERS; i++)
+            {
+                hevcMVBufferList[i].bInUse    = false;
+                hevcMVBufferList[i].u8FrameId = 0;
+            }
 
-    hevcRefList[m_currPic.FrameIdx]->ucDMVIdx[0] = m_hevcMvBufferIndex;
+            //Mark Referenced frame's MV buffer as used
+            for (i = 0; i < CODEC_MAX_NUM_REF_FRAME_HEVC; i++)
+            {
+                uint8_t index = picParams->RefFrameList[i].FrameIdx;
+                if (!CodecHal_PictureIsInvalid(picParams->RefFrameList[i]) && index != picParams->CurrPic.FrameIdx)
+                {
+                    if (index < CODECHAL_NUM_UNCOMPRESSED_SURFACE_HEVC)
+                    {
+                        hevcMVBufferList[hevcRefList[index]->ucDMVIdx[0]].bInUse    = true;
+                        hevcMVBufferList[hevcRefList[index]->ucDMVIdx[0]].u8FrameId = index;
+                    }
+                }
+            }
+        }
 
+        //Find out an unused MvBuffer for current frame
+        m_hevcMvBufferIndex = GetMvBufferIndex(
+            m_currPic.FrameIdx);
+
+        if (m_mvBufferProgrammed)
+        {
+            AllocateMvTemporalBuffer(m_hevcMvBufferIndex);
+        }
+
+        hevcRefList[m_currPic.FrameIdx]->ucDMVIdx[0] = m_hevcMvBufferIndex;
+    }
     return eStatus;
 }
 
@@ -1661,18 +1713,29 @@ MOS_STATUS CodechalDecodeHevc::InitPicLongFormatMhwParams()
                 {
                     m_presReferences[k] = &(m_hevcRefList[refFrameValue]->resRefPic);
 
-                    for (uint8_t j = 0; j < CODEC_NUM_HEVC_MV_BUFFERS; j++)
+                    if (m_osInterface->pfnIsMismatchOrderProgrammingSupported())
                     {
-                        if ((m_hevcMvList[j].bInUse) &&
-                            (m_hevcMvList[j].u8FrameId == refFrameValue) &&
-                            !Mos_ResourceIsNull(&m_resMvTemporalBuffer[j]))
+                        m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[m++] = &m_resMvTemporalBuffer[refFrameValue];
+                        if (firstValidMvBuf == nullptr)
                         {
-                            m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[m++] = &m_resMvTemporalBuffer[j];
-                            if (firstValidMvBuf == nullptr)
+                            firstValidMvBuf = &m_resMvTemporalBuffer[refFrameValue];
+                        }
+                    }
+                    else
+                    {
+                        for (uint8_t j = 0; j < CODEC_NUM_HEVC_MV_BUFFERS; j++)
+                        {
+                            if ((m_hevcMvList[j].bInUse) &&
+                                (m_hevcMvList[j].u8FrameId == refFrameValue) &&
+                                !Mos_ResourceIsNull(&m_resMvTemporalBuffer[j]))
                             {
-                                firstValidMvBuf = &m_resMvTemporalBuffer[j];
+                                m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[m++] = &m_resMvTemporalBuffer[j];
+                                if (firstValidMvBuf == nullptr)
+                                {
+                                    firstValidMvBuf = &m_resMvTemporalBuffer[j];
+                                }
+                                break;
                             }
-                            break;
                         }
                     }
 
@@ -1713,6 +1776,12 @@ MOS_STATUS CodechalDecodeHevc::InitPicLongFormatMhwParams()
         {
             if (m_picMhwParams.PipeBufAddrParams->presReferences[i] != nullptr)
             {
+                if (Mos_ResourceIsNull(m_picMhwParams.PipeBufAddrParams->presReferences[i]))
+                {
+                    MOS_ZeroMemory(&m_hevcRefList[m_hevcPicParams->CurrPic.FrameIdx]->resRefPic, sizeof(MOS_RESOURCE));
+                    CODECHAL_DECODE_ASSERTMESSAGE("Ref frame for Current Frame is not exist. Current frame will be skipped. Thus, clear current frame Ref List.");
+                    return MOS_STATUS_INVALID_PARAMETER;
+                }
                 CODECHAL_DECODE_CHK_STATUS_RETURN(m_osInterface->pfnGetResourceInfo(
                     m_osInterface,
                     m_picMhwParams.PipeBufAddrParams->presReferences[i],
@@ -1746,12 +1815,25 @@ MOS_STATUS CodechalDecodeHevc::InitPicLongFormatMhwParams()
             }
         }
 
-        for (uint32_t n = 0; n < CODEC_NUM_HEVC_MV_BUFFERS; n++)
+        if (m_osInterface->pfnIsMismatchOrderProgrammingSupported())
         {
-            if (m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[n] == nullptr &&
-                !Mos_ResourceIsNull(&m_resMvTemporalBuffer[n]))
+            for (uint32_t n = 0; n < CODEC_NUM_HEVC_MV_BUFFERS; n++)
             {
-                m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[n] = &m_resMvTemporalBuffer[n];
+                if (m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[n] == nullptr)
+                {
+                    m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[n] = firstValidMvBuf;
+                }
+            }
+        }
+        else
+        {
+            for (uint32_t n = 0; n < CODEC_NUM_HEVC_MV_BUFFERS; n++)
+            {
+                if (m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[n] == nullptr &&
+                    !Mos_ResourceIsNull(&m_resMvTemporalBuffer[n]))
+                {
+                    m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[n] = &m_resMvTemporalBuffer[n];
+                }
             }
         }
     }
@@ -1899,10 +1981,12 @@ MOS_STATUS CodechalDecodeHevc::SendPictureLongFormat()
             {
                 m_debugInterface->m_refIndex = n;
                 // dump mvdata
+                std::string mvBufDumpName = "_DEC_" + std::to_string(int32_t(n));
+           
                 CODECHAL_DECODE_CHK_STATUS_RETURN(m_debugInterface->DumpBuffer(
                     m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[n],
                     CodechalDbgAttr::attrMvData,
-                    "DEC",
+                    mvBufDumpName.c_str(),
                     m_mvBufferSize));
             }
         }
@@ -2473,6 +2557,7 @@ MOS_STATUS CodechalDecodeHevc::DecodePrimitiveLevel()
         }
     );
 
+    HalOcaInterface::DumpCodechalParam(cmdBuffer, *m_osInterface->pOsContext, m_pCodechalOcaDumper, CODECHAL_HEVC);
     HalOcaInterface::On1stLevelBBEnd(cmdBuffer, *m_osInterface);
 
     CODECHAL_DECODE_CHK_STATUS_RETURN(m_osInterface->pfnSubmitCommandBuffer(

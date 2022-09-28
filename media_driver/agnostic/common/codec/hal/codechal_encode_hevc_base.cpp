@@ -897,7 +897,7 @@ MOS_STATUS CodechalEncodeHevcBase::SetSequenceStructs()
         m_lcuBrcEnabled = false;  // when VCM is enabled, only frame-based BRC
     }
 
-    if ((!m_vdencEnabled && m_hevcSeqParams->RateControlMethod == RATECONTROL_ICQ) || m_hevcSeqParams->RateControlMethod == RATECONTROL_QVBR)
+    if (m_hevcSeqParams->RateControlMethod == RATECONTROL_ICQ || m_hevcSeqParams->RateControlMethod == RATECONTROL_QVBR)
     {
         if (m_hevcSeqParams->ICQQualityFactor < CODECHAL_ENCODE_HEVC_MIN_ICQ_QUALITYFACTOR ||
             m_hevcSeqParams->ICQQualityFactor > CODECHAL_ENCODE_HEVC_MAX_ICQ_QUALITYFACTOR)
@@ -2057,7 +2057,7 @@ MOS_STATUS CodechalEncodeHevcBase::ReadBrcPakStatistics(
     }
 
     auto mmioRegisters = m_hcpInterface->GetMmioRegisters(m_vdboxIndex);
-
+    CODECHAL_ENCODE_CHK_NULL_RETURN(mmioRegisters);
     MHW_MI_STORE_REGISTER_MEM_PARAMS miStoreRegMemParams;
     MOS_ZeroMemory(&miStoreRegMemParams, sizeof(miStoreRegMemParams));
     miStoreRegMemParams.presStoreBuffer = params->presBrcPakStatisticBuffer;
@@ -2105,6 +2105,7 @@ MOS_STATUS CodechalEncodeHevcBase::ReadHcpStatus(PMOS_COMMAND_BUFFER cmdBuffer)
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiFlushDwCmd(cmdBuffer, &flushDwParams));
 
     auto mmioRegisters = m_hcpInterface->GetMmioRegisters(m_vdboxIndex);
+    CODECHAL_ENCODE_CHK_NULL_RETURN(mmioRegisters);
     MHW_MI_STORE_REGISTER_MEM_PARAMS miStoreRegMemParams;
     MOS_ZeroMemory(&miStoreRegMemParams, sizeof(miStoreRegMemParams));
     miStoreRegMemParams.presStoreBuffer = &encodeStatusBuf->resStatusBuffer;
@@ -2142,6 +2143,7 @@ MOS_STATUS CodechalEncodeHevcBase::ReadImageStatus(PMOS_COMMAND_BUFFER cmdBuffer
         sizeof(uint32_t) * 2;  // pEncodeStatus is offset by 2 DWs in the resource
 
     auto mmioRegisters = m_hcpInterface->GetMmioRegisters(m_vdboxIndex);
+    CODECHAL_ENCODE_CHK_NULL_RETURN(mmioRegisters);
     MHW_MI_STORE_REGISTER_MEM_PARAMS miStoreRegMemParams;
     MOS_ZeroMemory(&miStoreRegMemParams, sizeof(miStoreRegMemParams));
     miStoreRegMemParams.presStoreBuffer = &encodeStatusBuf->resStatusBuffer;
@@ -2165,6 +2167,7 @@ MOS_STATUS CodechalEncodeHevcBase::ReadImageStatus(PMOS_COMMAND_BUFFER cmdBuffer
 MOS_STATUS CodechalEncodeHevcBase::UserFeatureKeyReport()
 {
     MOS_STATUS eStatus = MOS_STATUS_SUCCESS;
+    MediaUserSettingSharedPtr       userSettingPtr = nullptr;
 
     CODECHAL_ENCODE_FUNCTION_ENTER;
 
@@ -2178,7 +2181,12 @@ MOS_STATUS CodechalEncodeHevcBase::UserFeatureKeyReport()
     CodecHalEncode_WriteKey(__MEDIA_USER_FEATURE_VALUE_ENCODE_RATECONTROL_METHOD_ID, m_hevcSeqParams->RateControlMethod, m_osInterface->pOsContext);
 
 #if (_DEBUG || _RELEASE_INTERNAL)
-    CodecHalEncode_WriteKey(__MEDIA_USER_FEATURE_VALUE_SIM_IN_USE_ID, m_osInterface->bSimIsActive, m_osInterface->pOsContext);
+    userSettingPtr = m_osInterface->pfnGetUserSettingInstance(m_osInterface);
+    ReportUserSettingForDebug(
+        userSettingPtr,
+        __MEDIA_USER_FEATURE_VALUE_SIM_IN_USE,
+        m_osInterface->bSimIsActive,
+        MediaUserSetting::Group::Device);
     CodecHalEncode_WriteKey(__MEDIA_USER_FEATURE_VALUE_HEVC_ENCODE_RDOQ_ENABLE_ID, m_hevcRdoqEnabled, m_osInterface->pOsContext);
 #endif
 
@@ -2215,6 +2223,15 @@ MOS_STATUS CodechalEncodeHevcBase::GetStatusReport(
 
     if (m_frameWidth != 0 && m_frameHeight != 0)
     {
+        uint32_t log2LcuSize = 2;
+
+        //The CumulativeQp from the PAK has accumulation unit of LCU, so we align and divide height, width by LCU size
+        if ((m_codecFunction == CODECHAL_FUNCTION_FEI_ENC_PAK) ||
+            (m_codecFunction == (CODECHAL_FUNCTION_FEI_ENC | CODECHAL_FUNCTION_FEI_ENC_PAK)))
+        {
+            log2LcuSize = m_hevcSeqParams->log2_max_coding_block_size_minus3 + 3;
+        }
+        
         // Based on HW team:
         // The CumulativeQp from the PAK accumulated at TU level and normalized to TU4x4
         // qp(for TU 8x8) = qp*4
@@ -2225,8 +2242,8 @@ MOS_STATUS CodechalEncodeHevcBase::GetStatusReport(
 
         encodeStatusReport->QpY = encodeStatusReport->AverageQp =
             (uint8_t)(((uint32_t)encodeStatus->QpStatusCount.hcpCumulativeQP)
-                / ((MOS_ALIGN_CEIL(m_frameWidth, (1 << 2)) >> 2) *
-                (MOS_ALIGN_CEIL(m_frameHeight, (1 << 2)) >> 2)));
+                / ((MOS_ALIGN_CEIL(m_frameWidth, (1 << log2LcuSize)) >> log2LcuSize) *
+                (MOS_ALIGN_CEIL(m_frameHeight, (1 << log2LcuSize)) >> log2LcuSize)));
     }
 
     if (!Mos_ResourceIsNull(&m_resFrameStatStreamOutBuffer))
@@ -3254,28 +3271,6 @@ MOS_STATUS CodechalEncodeHevcBase::ExecuteKernelFunctions()
     return eStatus;
 }
 
-uint32_t CodecHalHevcEncode_GetBitstreamBufferSize(
-    uint32_t    frameWidth,
-    uint32_t    frameHeight,
-    uint8_t     chromaFormat,
-    bool        is10Bits)
-{
-    // 4:2:0 uncompression buffer size
-
-    frameHeight = (frameHeight * 3) / (is10Bits ? 1 : 2);
-
-    if (chromaFormat == HCP_CHROMA_FORMAT_YUV422)
-    {
-        frameWidth = (frameWidth * 8) / 6; //4:2:2 v.s 4:2:0
-    }
-    else if (chromaFormat == HCP_CHROMA_FORMAT_YUV444)
-    {
-        frameWidth = (frameWidth * 12) / 6; //4:4:4 v.s 4:2:0
-    }
-
-    return frameWidth * frameHeight;
-}
-
 #if USE_CODECHAL_DEBUG_TOOL
 MOS_STATUS CodechalEncodeHevcBase::DumpSeqParams(
     PCODEC_HEVC_ENCODE_SEQUENCE_PARAMS seqParams)
@@ -3737,264 +3732,6 @@ MOS_STATUS CodechalEncodeHevcBase::DumpFrameStatsBuffer(CodechalDebugInterface* 
         m_sizeOfHcpPakFrameStats,
         0,
         CODECHAL_NUM_MEDIA_STATES));
-
-    return MOS_STATUS_SUCCESS;
-}
-
-MOS_STATUS CodechalEncodeHevcBase::CreateHevcPar()
-{
-    CODECHAL_DEBUG_FUNCTION_ENTER;
-
-    CODECHAL_ENCODE_CHK_NULL_RETURN(m_debugInterface);
-
-    if (m_debugInterface->DumpIsEnabled(CodechalDbgAttr::attrDumpEncodePar))
-    {
-        CODECHAL_ENCODE_CHK_NULL_RETURN(m_hevcPar = MOS_New(EncodeHevcPar));
-        MOS_ZeroMemory(m_hevcPar, sizeof(EncodeHevcPar));
-    }
-
-    return MOS_STATUS_SUCCESS;
-}
-
-MOS_STATUS CodechalEncodeHevcBase::DestroyHevcPar()
-{
-    CODECHAL_DEBUG_FUNCTION_ENTER;
-
-    CODECHAL_ENCODE_CHK_STATUS_RETURN(DumpSeqParFile());
-    MOS_Delete(m_hevcPar);
-
-    return MOS_STATUS_SUCCESS;
-}
-
-MOS_STATUS CodechalEncodeHevcBase::PopulateConstParam()
-{
-    CODECHAL_DEBUG_FUNCTION_ENTER;
-
-    CODECHAL_ENCODE_CHK_NULL_RETURN(m_debugInterface);
-
-    if (!m_debugInterface->DumpIsEnabled(CodechalDbgAttr::attrDumpEncodePar))
-    {
-        return MOS_STATUS_SUCCESS;
-    }
-
-    m_encodeParState->m_isConstDumped = true; //Not use this for now, force ture so it can return directly.
-
-    if (m_encodeParState->m_isConstDumped)
-    {
-        return MOS_STATUS_SUCCESS;
-    }
-
-    std::ostringstream oss;
-    oss.setf(std::ios::showbase | std::ios::uppercase);
-    oss << "StartFrameNum                           = 0" << std::endl;
-    oss << "SliceStartLCU                           = 0" << std::endl;
-    oss << "LowDelay                                = 1" << std::endl;
-    oss << "EnableBAsRefs                           = 1" << std::endl;
-    oss << "HMECoarseRefPic                         = 0" << std::endl;
-    oss << "RefListModforWeightPred                 = 0" << std::endl;
-    oss << "EnableStatistics                        = 0xf00" << std::endl;
-    oss << "OutputQualityType                       = 3" << std::endl;
-    oss << "StaticFrameZMVPercent                   = 80" << std::endl;
-    oss << "HMEStreamInRefCost                      = 50" << std::endl;
-
-    m_encodeParState->m_isConstDumped = true;
-
-    const char *fileName = m_debugInterface->CreateFileName(
-        "EncodeSequence",
-        "EncodePar",
-        CodechalDbgExtType::par);
-
-    std::ofstream ofs(fileName, std::ios::app);
-    ofs << oss.str();
-    ofs.close();
-
-    return MOS_STATUS_SUCCESS;
-}
-
-MOS_STATUS CodechalEncodeHevcBase::PopulateDdiParam(
-    PCODEC_HEVC_ENCODE_SEQUENCE_PARAMS hevcSeqParams,
-    PCODEC_HEVC_ENCODE_PICTURE_PARAMS  hevcPicParams,
-    PCODEC_HEVC_ENCODE_SLICE_PARAMS    hevcSlcParams)
-{
-    if (!m_debugInterface->DumpIsEnabled(CodechalDbgAttr::attrDumpEncodePar))
-    {
-        return MOS_STATUS_SUCCESS;
-    }
-
-    if (hevcSlcParams->slice_type == CODECHAL_ENCODE_HEVC_I_SLICE)
-    {
-        m_hevcPar->ISliceQP                             = hevcPicParams->QpY + hevcSlcParams->slice_qp_delta;
-        m_hevcPar->StartFrameNum                        = 0;
-        m_hevcPar->ProfileIDC                           = hevcSeqParams->general_profile_idc;
-        m_hevcPar->LevelIDC                             = hevcSeqParams->Level;
-        m_hevcPar->NumP                                 = 0;
-        m_hevcPar->NumB                                 = hevcSeqParams->GopPicSize - 1;
-        m_hevcPar->NumSlices                            = hevcPicParams->NumSlices;
-        m_hevcPar->SliceStartLCU                        = 0;
-        m_hevcPar->Log2MaxCUSize                        = hevcSeqParams->log2_max_coding_block_size_minus3 + 3;
-        m_hevcPar->Log2MinCUSize                        = hevcSeqParams->log2_min_coding_block_size_minus3 + 3;
-        m_hevcPar->Log2MaxTUSize                        = hevcSeqParams->log2_max_transform_block_size_minus2 + 2;
-        m_hevcPar->Log2MinTUSize                        = hevcSeqParams->log2_min_transform_block_size_minus2 + 2;
-
-        uint32_t inputChromaFormatIDC = 0;
-        switch (m_rawSurface.Format)
-        {
-        case (Format_NV12):
-        case (Format_P010):
-            inputChromaFormatIDC = 1;
-            break;
-        case (Format_YUY2):
-        case (Format_Y210):
-            inputChromaFormatIDC = 2;
-            break;
-        case (Format_Y410):
-        case (Format_AYUV):
-            inputChromaFormatIDC = 3;
-            break;
-        default:
-            inputChromaFormatIDC = 0;
-            break;
-        }
-        m_hevcPar->InputChromaFormatIDC                 = inputChromaFormatIDC;
-        m_hevcPar->ChromaFormatIDC                      = hevcSeqParams->chroma_format_idc;
-        m_hevcPar->InputBitDepthLuma                    = hevcSeqParams->SourceBitDepth ? 10 : 8;
-        m_hevcPar->InputBitDepthChroma                  = hevcSeqParams->SourceBitDepth ? 10 : 8;
-        m_hevcPar->OutputBitDepthLuma                   = hevcSeqParams->bit_depth_luma_minus8 + 8;
-        m_hevcPar->OutputBitDepthChroma                 = hevcSeqParams->bit_depth_chroma_minus8 + 8;
-        m_hevcPar->InternalBitDepthLuma                 = hevcSeqParams->bit_depth_luma_minus8 + 8;
-        m_hevcPar->InternalBitDepthChroma               = hevcSeqParams->bit_depth_chroma_minus8 + 8;
-        m_hevcPar->Log2TUMaxDepthInter                  = hevcSeqParams->max_transform_hierarchy_depth_inter;
-        m_hevcPar->Log2TUMaxDepthIntra                  = hevcSeqParams->max_transform_hierarchy_depth_intra;
-        m_hevcPar->Log2ParallelMergeLevel               = hevcPicParams->log2_parallel_merge_level_minus2 + 2;
-        m_hevcPar->TransquantBypassEnableFlag           = hevcPicParams->transquant_bypass_enabled_flag;
-        m_hevcPar->TransformSkipEnabledFlag             = hevcPicParams->transform_skip_enabled_flag;
-        m_hevcPar->TSDecisionEnabledFlag                = hevcPicParams->transform_skip_enabled_flag;
-        m_hevcPar->TemporalMvpEnableFlag                = hevcSeqParams->sps_temporal_mvp_enable_flag;
-        m_hevcPar->CollocatedFromL0Flag                 = hevcSlcParams->collocated_from_l0_flag;
-        m_hevcPar->CollocatedRefIdx                     = hevcPicParams->CollocatedRefPicIndex;
-        m_hevcPar->MvdL1ZeroFlag                        = hevcSlcParams->mvd_l1_zero_flag;
-        m_hevcPar->AmpEnabledFlag                       = hevcSeqParams->amp_enabled_flag;
-        m_hevcPar->CuQpDeltaEnabledFlag                 = hevcPicParams->cu_qp_delta_enabled_flag;
-        m_hevcPar->DiffCuQpDeltaDepth                   = hevcPicParams->diff_cu_qp_delta_depth;
-        m_hevcPar->ChromaCbQpOffset                     = hevcPicParams->pps_cb_qp_offset;
-        m_hevcPar->ChromaCrQpOffset                     = hevcPicParams->pps_cr_qp_offset;
-        m_hevcPar->DeblockingTc                         = hevcSlcParams->tc_offset_div2;
-        m_hevcPar->DeblockingIDC                        = hevcSlcParams->slice_deblocking_filter_disable_flag;
-        m_hevcPar->LoopFilterAcrossSlicesEnabledFlag    = hevcPicParams->loop_filter_across_slices_flag;
-        m_hevcPar->SignDataHidingFlag                   = hevcPicParams->sign_data_hiding_flag;
-        m_hevcPar->CabacInitFlag                        = hevcSlcParams->cabac_init_flag;
-        m_hevcPar->ConstrainedIntraPred                 = hevcPicParams->constrained_intra_pred_flag;
-        m_hevcPar->LowDelay                             = 1;
-        m_hevcPar->EnableBAsRefs                        = 1;
-        m_hevcPar->BitRate                              = hevcSeqParams->TargetBitRate * 1000;
-        m_hevcPar->MaxBitRate                           = hevcSeqParams->MaxBitRate * 1000;
-        m_hevcPar->VbvSzInBit                           = hevcSeqParams->VBVBufferSizeInBit;
-        m_hevcPar->InitVbvFullnessInBit                 = hevcSeqParams->InitVBVBufferFullnessInBit;
-        m_hevcPar->CuRC                                 = hevcSeqParams->MBBRC;
-        m_hevcPar->EnableMultipass                      = 1;
-        m_hevcPar->MaxNumPakPassesI                     = m_numPasses + 1;
-        m_hevcPar->MaxNumPakPassesPB                    = m_numPasses + 1;
-        m_hevcPar->UserMaxIFrame                        = hevcSeqParams->UserMaxIFrameSize;
-        m_hevcPar->UserMaxPBFrame                       = hevcSeqParams->UserMaxPBFrameSize;
-        m_hevcPar->FrameRateM                           = hevcSeqParams->FrameRate.Numerator;
-        m_hevcPar->FrameRateD                           = hevcSeqParams->FrameRate.Denominator;
-        m_hevcPar->IntraRefreshEnable                   = hevcPicParams->bEnableRollingIntraRefresh ? 1 : 0;
-        m_hevcPar->IntraRefreshMode                     = hevcPicParams->bEnableRollingIntraRefresh == 2 ? 1 : 0;
-        m_hevcPar->IntraRefreshSizeIn32x32              = hevcPicParams->IntraInsertionSize;
-        m_hevcPar->IntraRefreshDeltaQP                  = hevcPicParams->QpDeltaForInsertedIntra;
-        m_hevcPar->HMECoarseRefPic                      = 0;
-        //Weighted Prediction
-        m_hevcPar->FadeDetectionEnable                  = hevcPicParams->bEnableGPUWeightedPrediction;
-        m_hevcPar->WeightedPred                         = hevcPicParams->weighted_pred_flag;
-        m_hevcPar->WeightedBiPred                       = hevcPicParams->weighted_bipred_flag;
-        m_hevcPar->Log2LumaDenom                        = hevcSlcParams->luma_log2_weight_denom;
-        m_hevcPar->Log2ChromaDenom                      = hevcSlcParams->delta_chroma_log2_weight_denom;
-        m_hevcPar->RefListModforWeightPred              = hevcPicParams->bEnableGPUWeightedPrediction;
-
-        m_hevcPar->OutputQualityType                    = 3;
-        m_hevcPar->SliceSizeCtrl                        = hevcSeqParams->SliceSizeControl;
-        m_hevcPar->SliceSizeThreshold                   = hevcPicParams->MaxSliceSizeInBytes; //?
-        m_hevcPar->MaxSliceSize                         = hevcPicParams->MaxSliceSizeInBytes;
-        m_hevcPar->VDEncMode                            = m_hevcSeqParams->TargetUsage == 7 ? 0 : 1;
-        //TU related
-        m_hevcPar->DisableIntraLuma4x4Tu                = m_hevcSeqParams->TargetUsage == 7 ? 1 : 0;
-        m_hevcPar->HMERef1Disable                       = m_hevcSeqParams->TargetUsage == 7 ? 1 : 0;
-        m_hevcPar->NumBetaPreditors                     = m_hevcSeqParams->TargetUsage == 7 ? 2 : 4;
-        m_hevcPar->MaxNumImePredictor                   = m_hevcSeqParams->TargetUsage == 7 ? 4 : 8;
-        m_hevcPar->NumMergeCandidateCu8x8               = m_hevcSeqParams->TargetUsage == 7 ? 0 : 1;
-        m_hevcPar->NumMergeCandidateCu16x16             = 2;
-        m_hevcPar->NumMergeCandidateCu32x32             = m_hevcSeqParams->TargetUsage == 7 ? 2 : 3;
-        m_hevcPar->NumMergeCandidateCu64x64             = m_hevcSeqParams->TargetUsage == 7 ? 2 : 4;
-        m_hevcPar->MaxRefIdxL0                          = MOS_MAX(m_hevcPar->MaxRefIdxL0, hevcSlcParams->num_ref_idx_l0_active_minus1);
-        m_hevcPar->MaxRefIdxL1                          = MOS_MAX(m_hevcPar->MaxRefIdxL1, hevcSlcParams->num_ref_idx_l1_active_minus1);
-
-        uint8_t brcMethod = 0;
-        uint8_t brcType = 0;
-
-        if (CodecHalIsRateControlBrc(hevcSeqParams->RateControlMethod, CODECHAL_HEVC))
-        {
-            brcMethod = 2;
-
-            switch (hevcSeqParams->RateControlMethod)
-            {
-            case RATECONTROL_ICQ:
-                brcMethod = m_vdencEnabled ? 2 : 3;
-                brcType = 0;
-                break;
-            case RATECONTROL_QVBR:
-                brcMethod = m_vdencEnabled ? 2 : 4;
-                brcType = 2;
-                break;
-            case RATECONTROL_CBR:
-                brcType = 1;
-                break;
-            case RATECONTROL_VBR:
-                brcType = 2;
-                break;
-            case RATECONTROL_VCM:
-                brcType = m_vdencEnabled ? 4 : 3;
-                break;
-            default:
-                brcMethod = 0;
-                brcType = 0;
-                break;
-            }
-
-            if (hevcSeqParams->FrameSizeTolerance == EFRAMESIZETOL_EXTREMELY_LOW)
-            {
-                // low delay mode
-                brcType = 8;
-            }
-        }
-
-        m_hevcPar->CRFQualityFactor                     = hevcSeqParams->ICQQualityFactor;
-        m_hevcPar->BRCMethod                            = brcMethod;
-        m_hevcPar->BRCType                              = brcType;
-        m_hevcPar->SAOEnabledFlag                       = hevcSlcParams->slice_sao_luma_flag | hevcSlcParams->slice_sao_chroma_flag;
-        m_hevcPar->IntraFrameRDOQEnabledFlag            = m_hevcRdoqEnabled;
-        m_hevcPar->InterFrameRDOQEnabledFlag            = m_hevcRdoqEnabled;
-        m_hevcPar->StreamInEn                           = m_vdencStreamInEnabled;
-        m_hevcPar->StreamInMvPredictorRef               = m_hevcSeqParams->TargetUsage == 1 ? 7 : 0;
-        m_hevcPar->StaticFrameZMVPercent                = 80;
-        m_hevcPar->HMEStreamInRefCost                   = 50;
-        m_hevcPar->IntraPeriod                          = hevcSeqParams->GopPicSize;
-        m_hevcPar->BGOPSize                             = 0;
-    }
-    else if (hevcSlcParams->slice_type == CODECHAL_ENCODE_HEVC_P_SLICE)
-    {
-        m_hevcPar->StreamInEn                           = m_vdencStreamInEnabled;
-        m_hevcPar->PSliceQP                             = hevcPicParams->QpY + hevcSlcParams->slice_qp_delta;
-        m_hevcPar->MaxRefIdxL0                          = MOS_MAX(m_hevcPar->MaxRefIdxL0, static_cast<uint32_t>(hevcSlcParams->num_ref_idx_l0_active_minus1 + 1));
-        m_hevcPar->MaxRefIdxL1                          = MOS_MAX(m_hevcPar->MaxRefIdxL1, static_cast<uint32_t>(hevcSlcParams->num_ref_idx_l1_active_minus1 + 1));
-
-    }
-    else if (hevcSlcParams->slice_type == CODECHAL_ENCODE_HEVC_B_SLICE)
-    {
-        m_hevcPar->StreamInEn                           = m_vdencStreamInEnabled;
-        m_hevcPar->BSliceQP                             = hevcPicParams->QpY + hevcSlcParams->slice_qp_delta;
-        m_hevcPar->MaxRefIdxL0                          = MOS_MAX(m_hevcPar->MaxRefIdxL0, static_cast<uint32_t>(hevcSlcParams->num_ref_idx_l0_active_minus1 + 1));
-        m_hevcPar->MaxRefIdxL1                          = MOS_MAX(m_hevcPar->MaxRefIdxL1, static_cast<uint32_t>(hevcSlcParams->num_ref_idx_l1_active_minus1 + 1));
-    }
 
     return MOS_STATUS_SUCCESS;
 }

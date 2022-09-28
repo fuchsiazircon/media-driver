@@ -309,7 +309,7 @@ MOS_STATUS VpHal_HdrUpdatePerLayerPipelineStates(
             StageEnables.EOTFEnable = 1;
         }
 
-        if (!IS_RGB64_FLOAT_FORMAT(pTarget->Format) && StageEnables.EOTFEnable)
+        if (!IS_RGB64_FLOAT_FORMAT(pTarget->Format) && (StageEnables.EOTFEnable || IS_RGB64_FLOAT_FORMAT(pSrc->Format)))
         {
             StageEnables.OETFEnable = 1;
         }
@@ -356,7 +356,7 @@ MOS_STATUS VpHal_HdrUpdatePerLayerPipelineStates(
             }
             else
             {
-                VPHAL_RENDER_ASSERTMESSAGE("Color Space Not found.");
+                VPHAL_RENDER_ASSERTMESSAGE("Color Space %d Not found.", pSrc->ColorSpace);
                 eStatus = MOS_STATUS_INVALID_PARAMETER;
                 goto finish;
             }
@@ -424,7 +424,7 @@ MOS_STATUS VpHal_HdrUpdatePerLayerPipelineStates(
             {
                 CurrentPostCSC = VPHAL_HDR_CSC_RGB_TO_YUV_BT709;
             }
-            else if (pHdrState->bVeboxpreprocessed && pTarget->ColorSpace == CSpace_BT709_FullRange)
+            else if (pTarget->ColorSpace == CSpace_BT709_FullRange)
             {
                 // CSC for target BT709_FULLRANGE is only exposed to Vebox Preprocessed HDR cases.
                 CurrentPostCSC = VPHAL_HDR_CSC_RGB_TO_YUV_BT709_FULLRANGE;
@@ -436,7 +436,7 @@ MOS_STATUS VpHal_HdrUpdatePerLayerPipelineStates(
             }
             else
             {
-                VPHAL_RENDER_ASSERTMESSAGE("Color Space Not found.");
+                VPHAL_RENDER_ASSERTMESSAGE("Color Space %d Not found.", pTarget->ColorSpace);
                 eStatus = MOS_STATUS_INVALID_PARAMETER;
                 goto finish;
             }
@@ -1628,6 +1628,7 @@ MOS_STATUS VpHal_HdrGetYuvRangeAndOffset(
     case CSpace_BT601_FullRange:
     case CSpace_BT709_FullRange:
     case CSpace_BT601Gray_FullRange:
+    case CSpace_BT2020_FullRange:
         *pLumaOffset = 0.0f;
         *pLumaExcursion = 255.0f;
         *pChromaZero = 128.0f;
@@ -1640,7 +1641,6 @@ MOS_STATUS VpHal_HdrGetYuvRangeAndOffset(
     case CSpace_xvYCC709: // since matrix is the same as 709, use the same range
     case CSpace_BT601Gray:
     case CSpace_BT2020:
-    case CSpace_BT2020_FullRange:
         *pLumaOffset = 16.0f;
         *pLumaExcursion = 219.0f;
         *pChromaZero = 128.0f;
@@ -1688,6 +1688,7 @@ MOS_STATUS VpHal_HdrGetRgbRangeAndOffset(
     switch (cspace)
     {
     case CSpace_sRGB:
+    case CSpace_BT2020_RGB:
         *pRgbOffset = 0.0f;
         *pRgbExcursion = 255.0f;
         break;

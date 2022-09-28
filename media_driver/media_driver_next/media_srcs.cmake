@@ -1,3 +1,4 @@
+<<<<<<< HEAD   (b933a9 [magma] Switch to magma_map_buffer)
 # Copyright (c) 2019, Intel Corporation
 #
 # Permission is hereby granted, free of charge, to any person obtaining a
@@ -33,3 +34,5 @@ set(HEADERS_
     ${HEADERS_}
     ${HEADERS_NEW}
 )
+=======
+>>>>>>> BRANCH (a825be [Media Common] [VP] resource driver cache setting)

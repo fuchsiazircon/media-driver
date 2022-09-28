@@ -42,6 +42,7 @@
 #include "codechal_debug_encode_par_g12.h"
 #include "mhw_vdbox_mfx_hwcmd_g12_X.h"
 #include "mhw_vdbox_vdenc_hwcmd_g12_X.h"
+#include <iomanip>
 #endif
 #include "hal_oca_interface.h"
 
@@ -307,7 +308,7 @@ class CodechalVdencAvcStateG12::SfdCurbe
 };
 // clang-format on
 
-struct BrcInitDmem
+struct CodechalVdencAvcStateG12::BrcInitDmem
 {
     uint8_t     BRCFunc_U8;                           // 0: Init; 2: Reset
     uint8_t     OpenSourceEnable_U8;                  // 0: disable opensource, 1: enable opensource
@@ -372,9 +373,8 @@ struct BrcInitDmem
     uint8_t     INIT_New_DeltaQP_Adaptation_U8;       // = 1 to enable new delta QP adaption
     uint8_t     RSVD2[55];                            // must be zero
 };
-using PBrcInitDmem = struct BrcInitDmem*;
 
-struct BrcUpdateDmem
+struct CodechalVdencAvcStateG12::BrcUpdateDmem
 {
     uint8_t     BRCFunc_U8;                           // =1 for Update, other values are reserved for future use
     uint8_t     RSVD[3];
@@ -454,9 +454,12 @@ struct BrcUpdateDmem
     uint8_t      UPD_ROM_CURRENT_U8;        // ROM average of current frame
     uint8_t      UPD_ROM_ZERO_U8;           // ROM zero percentage (255 is 100%)
     uint8_t      UPD_TCBRC_SCENARIO_U8;
-    uint8_t      RSVD2[12];
+    uint8_t      UPD_EnableFineGrainLA;
+    int8_t       UPD_DeltaQpDcOffset;
+    uint16_t     UPD_NumSlicesForRounding;
+    uint32_t     UPD_UserMaxFramePB;        // In Bytes
+    uint8_t      RSVD2[4];
 };
-using PBrcUpdateDmem = struct BrcUpdateDmem*;
 
 // clang-format off
 const uint32_t CodechalVdencAvcStateG12::m_mvCostSkipBiasQPel[3][8] =
@@ -646,11 +649,27 @@ CodechalVdencAvcStateG12::~CodechalVdencAvcStateG12()
     {
         MOS_FreeMemAndSetNull(m_sinlgePipeVeState);
     }
+    MOS_SafeFreeMemory(m_pMBQPShadowBuffer);
+
+    if (!m_swBrcMode && m_singleTaskPhaseSupported)
+    {
+        m_osInterface->pfnFreeResource(m_osInterface, &m_resPakOutputViaMmioBuffer);
+    }
 
     CODECHAL_DEBUG_TOOL(
         DestroyAvcPar();
         MOS_Delete(m_encodeParState);
     )
+}
+
+void CodechalVdencAvcStateG12::InitializeDataMember()
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+    CodechalVdencAvcState::InitializeDataMember();
+    if (!m_swBrcMode && m_singleTaskPhaseSupported)
+    {
+        MOS_ZeroMemory(&m_resPakOutputViaMmioBuffer, sizeof(MOS_RESOURCE));
+    }
 }
 
 MOS_STATUS CodechalVdencAvcStateG12::InitializeState()
@@ -675,9 +694,87 @@ MOS_STATUS CodechalVdencAvcStateG12::InitializeState()
     return eStatus;
 }
 
+MOS_STATUS CodechalVdencAvcStateG12::AllocateResources()
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(CodechalVdencAvcState::AllocateResources());
+
+    if (!m_swBrcMode && m_singleTaskPhaseSupported)
+    {
+        // Initiate allocation parameters and lock flags
+        MOS_ALLOC_GFXRES_PARAMS allocParamsForBufferLinear;
+        MOS_ZeroMemory(&allocParamsForBufferLinear, sizeof(MOS_ALLOC_GFXRES_PARAMS));
+        allocParamsForBufferLinear.Type = MOS_GFXRES_BUFFER;
+        allocParamsForBufferLinear.TileType = MOS_TILE_LINEAR;
+        allocParamsForBufferLinear.Format = Format_Buffer;
+
+        MOS_LOCK_PARAMS lockFlagsWriteOnly;
+        MOS_ZeroMemory(&lockFlagsWriteOnly, sizeof(MOS_LOCK_PARAMS));
+        lockFlagsWriteOnly.WriteOnly = 1;
+
+        // PAK statistics buffer
+        allocParamsForBufferLinear.dwBytes = CODECHAL_PAGE_SIZE;
+        allocParamsForBufferLinear.pBufName = "VDENC PAK Statistics MMIO Registers Output Buffer";
+
+        CODECHAL_ENCODE_CHK_STATUS_MESSAGE_RETURN(m_osInterface->pfnAllocateResource(
+            m_osInterface,
+            &allocParamsForBufferLinear,
+            &m_resPakOutputViaMmioBuffer),
+            "%s: Failed to allocate '%s'\n",
+            __FUNCTION__,
+            allocParamsForBufferLinear.pBufName);
+
+        uint8_t* data = (uint8_t*)m_osInterface->pfnLockResource(
+            m_osInterface,
+            &(m_resPakOutputViaMmioBuffer),
+            &lockFlagsWriteOnly);
+
+        if (data == nullptr)
+        {
+            CODECHAL_ENCODE_ASSERTMESSAGE("Failed to Lock '%s'", allocParamsForBufferLinear.pBufName);
+            return MOS_STATUS_UNKNOWN;
+        }
+
+        MOS_ZeroMemory(data, allocParamsForBufferLinear.dwBytes);
+        m_osInterface->pfnUnlockResource(m_osInterface, &m_resPakOutputViaMmioBuffer);
+    }
+
+    return MOS_STATUS_SUCCESS;
+}
+
+MOS_STATUS CodechalVdencAvcStateG12::SetSequenceStructs()
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    m_forcedTCBRC = false;
+    // For g12+ tcbrc is used instead of LowDelayBRC,
+    // also needs TargetFrameSize in PPS.
+    if (m_avcSeqParam->FrameSizeTolerance == EFRAMESIZETOL_EXTREMELY_LOW && !m_avcSeqParam->LookaheadDepth)
+    {
+        CODECHAL_ENCODE_NORMALMESSAGE("LDBRC switched to TCBRC\n");
+        m_forcedTCBRC = true;
+        m_avcSeqParam->FrameSizeTolerance = EFRAMESIZETOL_NORMAL;
+        m_avcSeqParam->MBBRC              = mbBrcDisabled; // no need with ARB
+    }
+
+    return CodechalVdencAvcState::SetSequenceStructs();
+}
+
 MOS_STATUS CodechalVdencAvcStateG12::SetPictureStructs()
 {
     CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    // TCBRC forced from LowDelayBRC also needs TargetFrameSize
+    if (m_forcedTCBRC)
+    {
+        if (m_avcPicParam->NumDirtyROI || m_avcPicParam->NumROI)
+        {
+            CODECHAL_ENCODE_ASSERTMESSAGE("ROI/DirtyROI disabled for TCBRC\n");
+            m_avcPicParam->NumDirtyROI = m_avcPicParam->NumROI = 0;
+        }
+        m_avcPicParam->TargetFrameSize = uint32_t(m_avcSeqParam->TargetBitRate * (100. / 8) / m_avcSeqParam->FramesPer100Sec);
+    }
 
     CODECHAL_ENCODE_CHK_STATUS_RETURN(CodechalVdencAvcState::SetPictureStructs());
 
@@ -748,13 +845,22 @@ MOS_STATUS CodechalVdencAvcStateG12::SetupMBQPStreamIn(
     MOS_ZeroMemory(&lockFlagsReadOnly, sizeof(MOS_LOCK_PARAMS));
     lockFlagsReadOnly.ReadOnly = true;
 
-    auto pInputData = (uint8_t*)m_osInterface->pfnLockResource(
+    auto pMBQPBuffer = (uint8_t*)m_osInterface->pfnLockResource(
         m_osInterface,
         &(m_encodeParams.psMbQpDataSurface->OsResource),
         &lockFlagsReadOnly);
-    CODECHAL_ENCODE_CHK_NULL_RETURN(pInputData);
+    CODECHAL_ENCODE_CHK_NULL_RETURN(pMBQPBuffer);
 
-    CopyMBQPDataToStreamIn(pData, pInputData);
+    uint32_t uiSize = (uint32_t)m_encodeParams.psMbQpDataSurface->OsResource.pGmmResInfo->GetSizeSurface();
+    if (uiSize > m_uiMBQPShadowBufferSize)
+    {
+        m_uiMBQPShadowBufferSize = uiSize;
+        m_pMBQPShadowBuffer = (uint8_t*)MOS_ReallocMemory(m_pMBQPShadowBuffer, uiSize);
+    }
+    CODECHAL_ENCODE_CHK_NULL_RETURN(m_pMBQPShadowBuffer);
+    MOS_SecureMemcpy(m_pMBQPShadowBuffer, uiSize, pMBQPBuffer, uiSize);
+
+    CopyMBQPDataToStreamIn(pData, m_pMBQPShadowBuffer);
 
     m_osInterface->pfnUnlockResource(
         m_osInterface,
@@ -804,6 +910,56 @@ MOS_STATUS CodechalVdencAvcStateG12::UserFeatureKeyReport()
 
 #endif // _DEBUG || _RELEASE_INTERNAL
     return eStatus;
+}
+
+void CodechalVdencAvcStateG12::SetBufferToStorePakStatistics()
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    if (!m_swBrcMode && m_singleTaskPhaseSupported)
+    {
+        // Store PAK statistics after encode Frame_N into separate internal buffer to get rid of
+        // dependency with the DMEM buffer for Frame_N+1
+        //
+        // This data will be copied into DMEM for Frame_N+1 at the start of CMD buffer for Frame_N+1
+        // using MI_COPY_MEM_MEM cmd
+        m_resVdencBrcUpdateDmemBufferPtr[0] = &m_resPakOutputViaMmioBuffer;
+        m_resVdencBrcUpdateDmemBufferPtr[1] = nullptr;
+    }
+    else
+    {
+        CodechalVdencAvcState::SetBufferToStorePakStatistics();
+    }
+}
+
+MOS_STATUS CodechalVdencAvcStateG12::AddMiStoreForHWOutputToHucDmem(PMOS_COMMAND_BUFFER cmdBuffer)
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    if (!m_swBrcMode && m_singleTaskPhaseSupported)
+    {
+        // Copy PAK statistics data from internal buffer to DMEM
+        MHW_MI_COPY_MEM_MEM_PARAMS copyMemMemParams = {};
+        copyMemMemParams.presSrc = &m_resPakOutputViaMmioBuffer;
+        copyMemMemParams.presDst = &(m_resVdencBrcUpdateDmemBuffer[m_currRecycledBufIdx][m_currPass]);
+
+        copyMemMemParams.dwSrcOffset = copyMemMemParams.dwDstOffset = CODECHAL_OFFSETOF(BrcUpdateDmem, FrameByteCount);
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiCopyMemMemCmd(
+            cmdBuffer,
+            &copyMemMemParams));
+
+        copyMemMemParams.dwSrcOffset = copyMemMemParams.dwDstOffset = CODECHAL_OFFSETOF(BrcUpdateDmem, ImgStatusCtrl);
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiCopyMemMemCmd(
+            cmdBuffer,
+            &copyMemMemParams));
+
+        copyMemMemParams.dwSrcOffset = copyMemMemParams.dwDstOffset = m_vdencBrcNumOfSliceOffset;
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiCopyMemMemCmd(
+            cmdBuffer,
+            &copyMemMemParams));
+    }
+
+    return MOS_STATUS_SUCCESS;
 }
 
 MOS_STATUS CodechalVdencAvcStateG12::SubmitCommandBuffer(
@@ -889,6 +1045,71 @@ MOS_STATUS CodechalVdencAvcStateG12::Initialize(CodechalSetting * settings)
 
     return eStatus;
 }
+
+bool CodechalVdencAvcStateG12::ProcessRoiDeltaQp()
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    // Intialize ROIDistinctDeltaQp to be min expected delta qp, setting to -128
+    // Check if forceQp is needed or not
+    // forceQp is enabled if there are greater than 3 distinct delta qps or if the deltaqp is beyond range (-8, 7)
+    for (auto k = 0; k < m_maxNumRoi; k++)
+    {
+        m_avcPicParam->ROIDistinctDeltaQp[k] = -128;
+    }
+
+    int32_t numQp = 0;
+    for (int32_t i = 0; i < m_avcPicParam->NumROI; i++)
+    {
+        bool dqpNew = true;
+
+        //Get distinct delta Qps among all ROI regions, index 0 having the lowest delta qp
+        int32_t k = numQp - 1;
+        for (; k >= 0; k--)
+        {
+            if (m_avcPicParam->ROI[i].PriorityLevelOrDQp == m_avcPicParam->ROIDistinctDeltaQp[k] ||
+                m_avcPicParam->ROI[i].PriorityLevelOrDQp == 0)
+            {
+                dqpNew = false;
+                break;
+            }
+            else if (m_avcPicParam->ROI[i].PriorityLevelOrDQp < m_avcPicParam->ROIDistinctDeltaQp[k])
+            {
+                continue;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        if (dqpNew)
+        {
+            for (int32_t j = numQp - 1; (j >= k + 1 && j >= 0); j--)
+            {
+                m_avcPicParam->ROIDistinctDeltaQp[j + 1] = m_avcPicParam->ROIDistinctDeltaQp[j];
+            }
+            m_avcPicParam->ROIDistinctDeltaQp[k + 1] = m_avcPicParam->ROI[i].PriorityLevelOrDQp;
+            numQp++;
+        }
+    }
+
+    //Set the ROI DeltaQp to zero for remaining array elements
+    for (auto k = numQp; k < m_maxNumRoi; k++)
+    {
+        m_avcPicParam->ROIDistinctDeltaQp[k] = 0;
+    }
+    m_avcPicParam->NumROIDistinctDeltaQp = (int8_t)numQp;
+
+    // return whether is native ROI or not
+    return !(numQp > m_maxNumNativeRoi || m_avcPicParam->ROIDistinctDeltaQp[0] < -8 || m_avcPicParam->ROIDistinctDeltaQp[numQp - 1] > 7);
+}
+
+bool CodechalVdencAvcStateG12::IsMBBRCControlEnabled()
+{
+    return m_mbBrcEnabled;
+}
+
 
 bool CodechalVdencAvcStateG12::CheckSupportedFormat(PMOS_SURFACE surface)
 {
@@ -999,7 +1220,7 @@ MOS_STATUS CodechalVdencAvcStateG12::SetDmemHuCBrcInitReset()
     MOS_LOCK_PARAMS lockFlagsWriteOnly;
     memset(&lockFlagsWriteOnly, 0, sizeof(MOS_LOCK_PARAMS));
     lockFlagsWriteOnly.WriteOnly = 1;
-    auto hucVDEncBrcInitDmem     = (PBrcInitDmem)m_osInterface->pfnLockResource(
+    auto hucVDEncBrcInitDmem     = (BrcInitDmem *)m_osInterface->pfnLockResource(
         m_osInterface, &m_resVdencBrcInitDmemBuffer[m_currRecycledBufIdx], &lockFlagsWriteOnly);
 
     CODECHAL_ENCODE_CHK_NULL_RETURN(hucVDEncBrcInitDmem);
@@ -1007,8 +1228,11 @@ MOS_STATUS CodechalVdencAvcStateG12::SetDmemHuCBrcInitReset()
 
     SetDmemHuCBrcInitResetImpl<BrcInitDmem>(hucVDEncBrcInitDmem);
 
-    // fractional QP enable for extended rho domain
+    // enable fractional QP by extended rho domain setting
     hucVDEncBrcInitDmem->INIT_FracQPEnable_U8 = (uint8_t)m_vdencInterface->IsRhoDomainStatsEnabled();
+    // enable fractional QP for TCBRC
+    if ((m_avcPicParam->TargetFrameSize > 0) && (m_lookaheadDepth == 0))
+        hucVDEncBrcInitDmem->INIT_FracQPEnable_U8 = 1;
 
     hucVDEncBrcInitDmem->INIT_SinglePassOnly = m_vdencSinglePassEnable ? true : false;
 
@@ -1054,13 +1278,22 @@ MOS_STATUS CodechalVdencAvcStateG12::SetDmemHuCBrcInitReset()
     }
 
     CODECHAL_DEBUG_TOOL(
-        CODECHAL_ENCODE_CHK_STATUS_RETURN(PopulateBrcInitParam(
-            hucVDEncBrcInitDmem));
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(PopulateBrcInitParam(hucVDEncBrcInitDmem));
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(DumpParsedBRCInitDmem(hucVDEncBrcInitDmem));
     )
 
     m_osInterface->pfnUnlockResource(m_osInterface, &m_resVdencBrcInitDmemBuffer[m_currRecycledBufIdx]);
 
     return eStatus;
+}
+
+MOS_STATUS CodechalVdencAvcStateG12::DeltaQPUpdate(uint8_t QpModulationStrength)
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    m_qpModulationStrength = QpModulationStrength;
+
+    return MOS_STATUS_SUCCESS;
 }
 
 MOS_STATUS CodechalVdencAvcStateG12::SetDmemHuCBrcUpdate()
@@ -1073,16 +1306,20 @@ MOS_STATUS CodechalVdencAvcStateG12::SetDmemHuCBrcUpdate()
     MOS_LOCK_PARAMS lockFlags;
     memset(&lockFlags, 0, sizeof(MOS_LOCK_PARAMS));
     lockFlags.WriteOnly  = 1;
-    auto hucVDEncBrcDmem = (PBrcUpdateDmem)m_osInterface->pfnLockResource(
+    auto hucVDEncBrcDmem = (BrcUpdateDmem *)m_osInterface->pfnLockResource(
         m_osInterface, &m_resVdencBrcUpdateDmemBuffer[m_currRecycledBufIdx][m_currPass], &lockFlags);
     CODECHAL_ENCODE_CHK_NULL_RETURN(hucVDEncBrcDmem);
     SetDmemHuCBrcUpdateImpl<BrcUpdateDmem>(hucVDEncBrcDmem);
+
+    if (hucVDEncBrcDmem->UPD_CurrFrameType_U8 == 1 && m_avcPicParam->RefPicFlag == 1)
+        hucVDEncBrcDmem->UPD_CurrFrameType_U8 = 3;  // separated type for reference B
 
     MOS_LOCK_PARAMS lockFlagsReadOnly;
     MOS_ZeroMemory(&lockFlagsReadOnly, sizeof(MOS_LOCK_PARAMS));
     lockFlagsReadOnly.ReadOnly = 1;
     auto initDmem              = (BrcInitDmem *)m_osInterface->pfnLockResource(
         m_osInterface, &m_resVdencBrcInitDmemBuffer[m_currRecycledBufIdx], &lockFlagsReadOnly);
+    CODECHAL_ENCODE_CHK_NULL_RETURN(initDmem);
 
     if (initDmem->INIT_AdaptiveHMEExtensionEnable_U8)
     {
@@ -1108,16 +1345,22 @@ MOS_STATUS CodechalVdencAvcStateG12::SetDmemHuCBrcUpdate()
 
     if (m_lookaheadDepth > 0)
     {
+        DeltaQPUpdate(m_avcPicParam->QpModulationStrength);
         hucVDEncBrcDmem->EnableLookAhead = 1;
         hucVDEncBrcDmem->UPD_LA_TargetFulness_U32 = m_targetBufferFulness;
-        hucVDEncBrcDmem->UPD_Delta_U8 = m_avcPicParam->QpModulationStrength;
+        hucVDEncBrcDmem->UPD_Delta_U8 = m_qpModulationStrength;
     }
 
-    hucVDEncBrcDmem->UPD_TCBRC_SCENARIO_U8 = m_avcSeqParam->bAutoMaxPBFrameSizeForSceneChange;
+    // Temporal fix because of DDI flag deprication
+    // Use Cloud Gaming mode by default
+    hucVDEncBrcDmem->UPD_TCBRC_SCENARIO_U8 = 0;
+
+    hucVDEncBrcDmem->UPD_NumSlicesForRounding = GetAdaptiveRoundingNumSlices();
+    hucVDEncBrcDmem->UPD_UserMaxFramePB       = 2 * m_avcPicParam->TargetFrameSize;
 
     CODECHAL_DEBUG_TOOL(
-        CODECHAL_ENCODE_CHK_STATUS_RETURN(PopulateBrcUpdateParam(
-            hucVDEncBrcDmem));
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(PopulateBrcUpdateParam(hucVDEncBrcDmem));
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(DumpParsedBRCUpdateDmem(hucVDEncBrcDmem));
     )
 
     m_osInterface->pfnUnlockResource(m_osInterface, &(m_resVdencBrcUpdateDmemBuffer[m_currRecycledBufIdx][m_currPass]));
@@ -1250,7 +1493,28 @@ MOS_STATUS CodechalVdencAvcStateG12::CalculateVdencCommandsSize()
     m_pictureStatesSize += vdencPictureStatesSize;
     m_picturePatchListSize += vdencPicturePatchListSize;
 
-        // Slice Level Commands
+#if USE_CODECHAL_DEBUG_TOOL
+    // for ModifyEncodedFrameSizeWithFakeHeaderSize
+    // total sum is 368 (108*2 + 152)
+    if (m_hucInterface && m_enableFakeHrdSize)
+        m_pictureStatesSize +=
+        // 2x AddBufferWithIMMValue to change frame size
+            (
+                mhw_mi_g12_X::MI_FLUSH_DW_CMD::byteSize +
+                mhw_mi_g12_X::MI_LOAD_REGISTER_MEM_CMD::byteSize +
+                mhw_mi_g12_X::MI_LOAD_REGISTER_IMM_CMD::byteSize * 3 +
+                mhw_mi_g12_X::MI_MATH_CMD::byteSize + sizeof(MHW_MI_ALU_PARAMS) * 4 +
+                mhw_mi_g12_X::MI_STORE_REGISTER_MEM_CMD::byteSize
+            ) * 2 +
+            // SetBufferWithIMMValueU16 to change header size
+            (   mhw_mi_g12_X::MI_FLUSH_DW_CMD::byteSize +
+                mhw_mi_g12_X::MI_LOAD_REGISTER_MEM_CMD::byteSize +
+                mhw_mi_g12_X::MI_LOAD_REGISTER_IMM_CMD::byteSize * 5 +
+                2 * (mhw_mi_g12_X::MI_MATH_CMD::byteSize + sizeof(MHW_MI_ALU_PARAMS) * 4) +
+                mhw_mi_g12_X::MI_STORE_REGISTER_MEM_CMD::byteSize);
+#endif
+
+    // Slice Level Commands
     m_hwInterface->GetVdencPrimitiveCommandsDataSize(
         CODECHAL_ENCODE_MODE_AVC,
         (uint32_t*)&vdencSliceStatesSize,
@@ -1497,34 +1761,6 @@ void CodechalVdencAvcStateG12::CopyMBQPDataToStreamIn(CODECHAL_VDENC_STREAMIN_ST
     }
 }
 
-MOS_STATUS CodechalVdencAvcStateG12::PrepareHWMetaData(
-    PMOS_RESOURCE       presMetadataBuffer,
-    PMOS_RESOURCE       presSliceSizeStreamoutBuffer,
-    PMOS_COMMAND_BUFFER cmdBuffer)
-{
-    CODECHAL_ENCODE_FUNCTION_ENTER;
-    MOS_STATUS eStatus = MOS_STATUS_SUCCESS;
-
-    if (!presMetadataBuffer)
-    {
-        return eStatus;
-    }
-
-    MHW_MI_STORE_REGISTER_MEM_PARAMS miStoreRegMemParamsAVC;
-    MOS_ZeroMemory(&miStoreRegMemParamsAVC, sizeof(miStoreRegMemParamsAVC));
-    miStoreRegMemParamsAVC.presStoreBuffer = presSliceSizeStreamoutBuffer;
-    miStoreRegMemParamsAVC.dwOffset        = 0;
-
-    CODECHAL_ENCODE_CHK_COND_RETURN((m_vdboxIndex > m_hwInterface->GetMfxInterface()->GetMaxVdboxIndex()), "ERROR - vdbox index exceed the maximum");
-    MmioRegistersMfx *mmioRegisters   = m_hwInterface->SelectVdboxAndGetMmioRegister(m_vdboxIndex, cmdBuffer);
-    miStoreRegMemParamsAVC.dwRegister = mmioRegisters->mfcBitstreamBytecountFrameRegOffset;
-    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiStoreRegisterMemCmd(cmdBuffer, &miStoreRegMemParamsAVC));
-
-    eStatus = CodechalVdencAvcState::PrepareHWMetaData(presMetadataBuffer, presSliceSizeStreamoutBuffer, cmdBuffer);
-
-    return eStatus;
-}
-
 #if USE_CODECHAL_DEBUG_TOOL
 MOS_STATUS CodechalVdencAvcStateG12::PopulateBrcInitParam(
     void *cmd)
@@ -1741,6 +1977,243 @@ MOS_STATUS CodechalVdencAvcStateG12::PopulatePakParam(
             m_osInterface,
             &m_resVdencBrcImageStatesReadBuffer[m_currRecycledBufIdx]);
     }
+
+    return MOS_STATUS_SUCCESS;
+}
+
+#define FIELD_TO_SS(field_name) ss << std::setfill(' ') << std::setw(25) << std::left << std::string(#field_name) + ": " << (int64_t)dmem->field_name << std::endl;
+#define ARRAY_TO_SS(arr_name)                                                              \
+{                                                                                           \
+    size_t size = sizeof(dmem->arr_name);                                                   \
+    ss << std::setfill(' ') << std::setw(25) << std::left << std::string(#arr_name) + ": "; \
+    ss << "{ " << (int64_t)dmem->arr_name[0];                                               \
+    for (size_t i = 1; i < sizeof(dmem->arr_name); ++i)                                     \
+        ss << ", " << (int64_t)dmem->arr_name[i];                                           \
+    ss << " };" << std::endl;                                                               \
+}
+
+MOS_STATUS CodechalVdencAvcStateG12::DumpParsedBRCInitDmem(BrcInitDmem* dmem)
+{
+    CODECHAL_DEBUG_FUNCTION_ENTER;
+    CODECHAL_DEBUG_CHK_NULL(m_debugInterface);
+
+    // To make sure that DMEM doesn't changed and parsed dump contains all DMEM fields
+    CODECHAL_DEBUG_ASSERT(sizeof(dmem->RSVD2) == 55);
+
+    if (!m_debugInterface->DumpIsEnabled(CodechalDbgAttr::attrHuCDmem))
+    {
+        return MOS_STATUS_SUCCESS;
+    }
+
+    std::stringstream ss;
+
+    FIELD_TO_SS(BRCFunc_U8);
+    FIELD_TO_SS(OpenSourceEnable_U8);
+    ARRAY_TO_SS(RVSD);
+    FIELD_TO_SS(INIT_BRCFlag_U16);
+    FIELD_TO_SS(Reserved);
+    FIELD_TO_SS(INIT_FrameWidth_U16);
+    FIELD_TO_SS(INIT_FrameHeight_U16);
+    FIELD_TO_SS(INIT_TargetBitrate_U32);
+    FIELD_TO_SS(INIT_MinRate_U32);
+    FIELD_TO_SS(INIT_MaxRate_U32);
+    FIELD_TO_SS(INIT_BufSize_U32);
+    FIELD_TO_SS(INIT_InitBufFull_U32);
+    FIELD_TO_SS(INIT_ProfileLevelMaxFrame_U32);
+    FIELD_TO_SS(INIT_FrameRateM_U32);
+    FIELD_TO_SS(INIT_FrameRateD_U32);
+    FIELD_TO_SS(INIT_GopP_U16);
+    FIELD_TO_SS(INIT_GopB_U16);
+    FIELD_TO_SS(INIT_MinQP_U16);
+    FIELD_TO_SS(INIT_MaxQP_U16);
+    ARRAY_TO_SS(INIT_DevThreshPB0_S8);
+    ARRAY_TO_SS(INIT_DevThreshVBR0_S8);
+    ARRAY_TO_SS(INIT_DevThreshI0_S8);
+    FIELD_TO_SS(INIT_InitQPIP);
+
+    FIELD_TO_SS(INIT_NotUseRhoDm_U8);
+    FIELD_TO_SS(INIT_InitQPB);
+    FIELD_TO_SS(INIT_MbQpCtrl_U8);
+    FIELD_TO_SS(INIT_SliceSizeCtrlEn_U8);
+    ARRAY_TO_SS(INIT_IntraQPDelta_I8);
+    FIELD_TO_SS(INIT_SkipQPDelta_I8);
+    ARRAY_TO_SS(INIT_DistQPDelta_I8);
+    FIELD_TO_SS(INIT_OscillationQpDelta_U8);
+    FIELD_TO_SS(INIT_HRDConformanceCheckDisable_U8);
+    FIELD_TO_SS(INIT_SkipFrameEnableFlag);
+    FIELD_TO_SS(INIT_TopQPDeltaThrForAdapt2Pass_U8);
+    FIELD_TO_SS(INIT_TopFrmSzThrForAdapt2Pass_U8);
+    FIELD_TO_SS(INIT_BotFrmSzThrForAdapt2Pass_U8);
+    FIELD_TO_SS(INIT_QPSelectForFirstPass_U8);
+    FIELD_TO_SS(INIT_MBHeaderCompensation_U8);
+    FIELD_TO_SS(INIT_OverShootCarryFlag_U8);
+    FIELD_TO_SS(INIT_OverShootSkipFramePct_U8);
+    ARRAY_TO_SS(INIT_EstRateThreshP0_U8);
+    ARRAY_TO_SS(INIT_EstRateThreshB0_U8);
+    ARRAY_TO_SS(INIT_EstRateThreshI0_U8);
+    FIELD_TO_SS(INIT_FracQPEnable_U8);
+    FIELD_TO_SS(INIT_ScenarioInfo_U8);
+    FIELD_TO_SS(INIT_StaticRegionStreamIn_U8);
+    FIELD_TO_SS(INIT_DeltaQP_Adaptation_U8);
+    FIELD_TO_SS(INIT_MaxCRFQualityFactor_U8);
+    FIELD_TO_SS(INIT_CRFQualityFactor_U8);
+    FIELD_TO_SS(INIT_BotQPDeltaThrForAdapt2Pass_U8);
+    FIELD_TO_SS(INIT_SlidingWindowSize_U8);
+    FIELD_TO_SS(INIT_SlidingWidowRCEnable_U8);
+    FIELD_TO_SS(INIT_SlidingWindowMaxRateRatio_U8);
+    FIELD_TO_SS(INIT_LowDelayGoldenFrameBoost_U8);
+    FIELD_TO_SS(INIT_AdaptiveCostEnable_U8);
+    FIELD_TO_SS(INIT_AdaptiveHMEExtensionEnable_U8);
+    FIELD_TO_SS(INIT_ICQReEncode_U8);
+    FIELD_TO_SS(INIT_LookaheadDepth_U8);
+    FIELD_TO_SS(INIT_SinglePassOnly);
+    FIELD_TO_SS(INIT_New_DeltaQP_Adaptation_U8);
+    ARRAY_TO_SS(RSVD2);
+
+    std::string bufName = std::string("ENC-HucDmemInit_Parsed_PASS") + std::to_string((uint32_t)m_currPass);
+    CODECHAL_DEBUG_CHK_STATUS(m_debugInterface->DumpStringStream(ss, bufName.c_str(), MediaDbgAttr::attrHuCDmem));
+
+    return MOS_STATUS_SUCCESS;
+}
+
+MOS_STATUS CodechalVdencAvcStateG12::DumpParsedBRCUpdateDmem(BrcUpdateDmem* dmem)
+{
+    CODECHAL_DEBUG_FUNCTION_ENTER;
+    CODECHAL_DEBUG_CHK_NULL(m_debugInterface);
+
+    // To make sure that DMEM doesn't changed and parsed dump contains all DMEM fields
+    CODECHAL_DEBUG_ASSERT(sizeof(dmem->RSVD2) == 4);
+
+    if (!m_debugInterface->DumpIsEnabled(CodechalDbgAttr::attrHuCDmem))
+    {
+        return MOS_STATUS_SUCCESS;
+    }
+
+    std::stringstream ss;
+
+    FIELD_TO_SS(BRCFunc_U8);
+    ARRAY_TO_SS(RSVD);
+    FIELD_TO_SS(UPD_TARGETSIZE_U32);
+    FIELD_TO_SS(UPD_FRAMENUM_U32);
+    FIELD_TO_SS(UPD_PeakTxBitsPerFrame_U32);
+    FIELD_TO_SS(UPD_FrameBudget_U32);
+    FIELD_TO_SS(FrameByteCount);
+    FIELD_TO_SS(TimingBudgetOverflow);
+    FIELD_TO_SS(ImgStatusCtrl);
+    FIELD_TO_SS(IPCMNonConformant);
+
+    ARRAY_TO_SS(UPD_startGAdjFrame_U16);
+    ARRAY_TO_SS(UPD_MBBudget_U16);
+    FIELD_TO_SS(UPD_SLCSZ_TARGETSLCSZ_U16);
+    ARRAY_TO_SS(UPD_SLCSZ_UPD_THRDELTAI_U16);
+    ARRAY_TO_SS(UPD_SLCSZ_UPD_THRDELTAP_U16);
+    FIELD_TO_SS(UPD_NumOfFramesSkipped_U16);
+    FIELD_TO_SS(UPD_SkipFrameSize_U16);
+    FIELD_TO_SS(UPD_StaticRegionPct_U16);
+    ARRAY_TO_SS(UPD_gRateRatioThreshold_U8);
+    FIELD_TO_SS(UPD_CurrFrameType_U8);
+    ARRAY_TO_SS(UPD_startGAdjMult_U8);
+    ARRAY_TO_SS(UPD_startGAdjDiv_U8);
+    ARRAY_TO_SS(UPD_gRateRatioThresholdQP_U8);
+    FIELD_TO_SS(UPD_PAKPassNum_U8);
+    FIELD_TO_SS(UPD_MaxNumPass_U8);
+    ARRAY_TO_SS(UPD_SceneChgWidth_U8);
+    FIELD_TO_SS(UPD_SceneChgDetectEn_U8);
+    FIELD_TO_SS(UPD_SceneChgPrevIntraPctThreshold_U8);
+    FIELD_TO_SS(UPD_SceneChgCurIntraPctThreshold_U8);
+    FIELD_TO_SS(UPD_IPAverageCoeff_U8);
+    FIELD_TO_SS(UPD_MinQpAdjustment_U8);
+    FIELD_TO_SS(UPD_TimingBudgetCheck_U8);
+    ARRAY_TO_SS(reserved_I8);
+    FIELD_TO_SS(UPD_CQP_QpValue_U8);
+    FIELD_TO_SS(UPD_CQP_FracQp_U8);
+    FIELD_TO_SS(UPD_HMEDetectionEnable_U8);
+    FIELD_TO_SS(UPD_HMECostEnable_U8);
+    FIELD_TO_SS(UPD_DisablePFrame8x8Transform_U8);
+    FIELD_TO_SS(RSVD3);
+    FIELD_TO_SS(UPD_ROISource_U8);
+    FIELD_TO_SS(RSVD4);
+    FIELD_TO_SS(UPD_TargetSliceSize_U16);
+    FIELD_TO_SS(UPD_MaxNumSliceAllowed_U16);
+    FIELD_TO_SS(UPD_SLBB_Size_U16);
+    FIELD_TO_SS(UPD_SLBB_B_Offset_U16);
+    FIELD_TO_SS(UPD_AvcImgStateOffset_U16);
+    FIELD_TO_SS(reserved_u16);
+    FIELD_TO_SS(NumOfSlice);
+
+    FIELD_TO_SS(AveHmeDist_U16);
+    FIELD_TO_SS(HmeDistAvailable_U8);
+    FIELD_TO_SS(DisableDMA);
+    FIELD_TO_SS(AdditionalFrameSize_U16);
+    FIELD_TO_SS(AddNALHeaderSizeInternally_U8);
+    FIELD_TO_SS(UPD_RoiQpViaForceQp_U8);
+    FIELD_TO_SS(CABACZeroInsertionSize_U32);
+    FIELD_TO_SS(MiniFramePaddingSize_U32);
+    FIELD_TO_SS(UPD_WidthInMB_U16);
+    FIELD_TO_SS(UPD_HeightInMB_U16);
+    ARRAY_TO_SS(UPD_ROIQpDelta_I8);
+
+    FIELD_TO_SS(HME0XOffset_I8);
+    FIELD_TO_SS(HME0YOffset_I8);
+    FIELD_TO_SS(HME1XOffset_I8);
+    FIELD_TO_SS(HME1YOffset_I8);
+    FIELD_TO_SS(MOTION_ADAPTIVE_G4);
+    FIELD_TO_SS(EnableLookAhead);
+    FIELD_TO_SS(UPD_LA_Data_Offset_U8);
+    FIELD_TO_SS(UPD_CQMEnabled_U8);
+    FIELD_TO_SS(UPD_LA_TargetSize_U32);
+    FIELD_TO_SS(UPD_LA_TargetFulness_U32);
+    FIELD_TO_SS(UPD_Delta_U8);
+    FIELD_TO_SS(UPD_ROM_CURRENT_U8);
+    FIELD_TO_SS(UPD_ROM_ZERO_U8);
+    FIELD_TO_SS(UPD_TCBRC_SCENARIO_U8);
+    FIELD_TO_SS(UPD_EnableFineGrainLA);
+    FIELD_TO_SS(UPD_DeltaQpDcOffset);
+    FIELD_TO_SS(UPD_NumSlicesForRounding);
+    FIELD_TO_SS(UPD_UserMaxFramePB);
+    ARRAY_TO_SS(RSVD2);
+
+    std::string bufName = std::string("ENC-HucDmemUpdate_Parsed_PASS") + std::to_string((uint32_t)m_currPass);
+    CODECHAL_DEBUG_CHK_STATUS(m_debugInterface->DumpStringStream(ss, bufName.c_str(), MediaDbgAttr::attrHuCDmem));
+
+    return MOS_STATUS_SUCCESS;
+}
+#undef FIELD_TO_SS
+#undef ARRAY_TO_SS
+
+MOS_STATUS CodechalVdencAvcStateG12::ModifyEncodedFrameSizeWithFakeHeaderSize( PMOS_COMMAND_BUFFER cmdBuffer)
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    if (!m_fakeIFrameHrdSize && !m_fakePBFrameHrdSize)
+        return MOS_STATUS_SUCCESS;
+
+    uint32_t fakeHeaderSizeInBytes = (m_pictureCodingType == I_TYPE) ? m_fakeIFrameHrdSize : m_fakePBFrameHrdSize;
+
+    //calculate all frame headers size, including 1st slice header
+    CODECHAL_ENCODE_CHK_NULL_RETURN(m_encodeParams.pBSBuffer);
+    uint32_t totalHeaderSize = uint32_t(m_encodeParams.pBSBuffer->pCurrent - m_encodeParams.pBSBuffer->pBase);
+
+    // change encdode frame size for next frame and next pass
+    for (int i = 0; i < 2; i++)
+    {
+        if (m_resVdencBrcUpdateDmemBufferPtr[i] == nullptr)
+            continue;
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(AddBufferWithIMMValue(
+            cmdBuffer,
+            m_resVdencBrcUpdateDmemBufferPtr[i],
+            sizeof(uint32_t) * 5,
+            fakeHeaderSizeInBytes - totalHeaderSize,
+            true));
+    }
+
+    // change headers size (U16)
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(SetBufferWithIMMValueU16(
+        cmdBuffer,
+        m_resPakStatsBuffer,
+        0,
+        fakeHeaderSizeInBytes * 8,
+        0)); // second or first word in dword
 
     return MOS_STATUS_SUCCESS;
 }

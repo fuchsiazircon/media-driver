@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2019-2020, Intel Corporation
+* Copyright (c) 2019-2022, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -29,6 +29,7 @@
 #include "mhw_vebox_hwcmd_g12_X.h"
 #include "mhw_vebox_g12_X.h"
 #include "hal_oca_interface.h"
+#include "vp_utils.h"
 
 MediaVeboxDecompStateG12::MediaVeboxDecompStateG12() :
     MediaVeboxDecompState()
@@ -70,6 +71,10 @@ MOS_STATUS MediaVeboxDecompStateG12::RenderDecompCMD(PMOS_SURFACE surface)
     veboxInterface = m_veboxInterface;
 
     m_osInterface->pfnSetGpuContext(m_osInterface, MOS_GPU_CONTEXT_VEBOX);
+    if (m_syncResource)
+    {
+        VPHAL_MEMORY_DECOMP_CHK_STATUS_RETURN(m_osInterface->pfnRegisterResource(m_osInterface, m_syncResource, true, true));
+    }
 
     // Reset allocation list and house keeping
     m_osInterface->pfnResetOsStates(m_osInterface);
@@ -166,21 +171,16 @@ MOS_STATUS MediaVeboxDecompStateG12::RenderDecompCMD(PMOS_SURFACE surface)
 
 MOS_STATUS MediaVeboxDecompStateG12::IsVeboxDecompressionEnabled()
 {
-    MOS_USER_FEATURE_VALUE_DATA         UserFeatureData;
+    bool                                customValue = true;
     MOS_STATUS                          eStatus = MOS_STATUS_SUCCESS;
 
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    UserFeatureData.i32DataFlag = MOS_USER_FEATURE_VALUE_DATA_FLAG_CUSTOM_DEFAULT_VALUE_TYPE;
-
-    UserFeatureData.bData = true;
-
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_ENABLE_VEBOX_MMC_DECOMPRESS_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-
-    m_veboxMMCResolveEnabled = UserFeatureData.bData ? true: false;
+    ReadUserSetting(
+        m_userSettingPtr,
+        m_veboxMMCResolveEnabled,
+        __VPHAL_ENABLE_VEBOX_MMC_DECOMPRESS,
+        MediaUserSetting::Group::Device,
+        customValue,
+        true);
 
     return eStatus;
 }
@@ -319,6 +319,12 @@ MOS_STATUS MediaVeboxDecompStateG12::VeboxSendVeboxTileConvertCMD(
     MOS_ZeroMemory(&veboxInputSurfCtrlBits, sizeof(veboxInputSurfCtrlBits));
     MOS_ZeroMemory(&veboxOutputSurfCtrlBits, sizeof(veboxOutputSurfCtrlBits));
 
+    veboxInputSurfCtrlBits.DW0.IndexToMemoryObjectControlStateMocsTables =
+    veboxOutputSurfCtrlBits.DW0.IndexToMemoryObjectControlStateMocsTables =
+        (m_osInterface->pfnCachePolicyGetMemoryObject(
+            MOS_MP_RESOURCE_USAGE_DEFAULT,
+            m_osInterface->pfnGetGmmClientContext(m_osInterface))).Gen12.Index;
+
     // Set Input surface compression status
     if (inputSurface->CompressionMode != MOS_MMC_DISABLED)
     {
@@ -391,6 +397,8 @@ MOS_STATUS MediaVeboxDecompStateG12::VeboxSendVeboxTileConvertCMD(
         break;
     }
 
+    InitMocsParams(ResourceParams, &cmd.DW1_2.Value[0], 1, 6);
+
     ResourceParams.presResource = &inputSurface->OsResource;
     ResourceParams.HwCommandType = MOS_VEBOX_TILING_CONVERT;
 
@@ -402,6 +410,7 @@ MOS_STATUS MediaVeboxDecompStateG12::VeboxSendVeboxTileConvertCMD(
     VPHAL_MEMORY_DECOMP_CHK_STATUS_RETURN(m_veboxInterface->pfnAddResourceToCmd(m_osInterface, cmdBuffer, &ResourceParams));
 
     MOS_ZeroMemory(&ResourceParams, sizeof(MHW_RESOURCE_PARAMS));
+    InitMocsParams(ResourceParams, &cmd.DW3_4.Value[0], 1, 6);
 
     if (outputSurface)
     {
@@ -418,7 +427,7 @@ MOS_STATUS MediaVeboxDecompStateG12::VeboxSendVeboxTileConvertCMD(
     ResourceParams.dwLocationInCmd = 3;
     ResourceParams.pdwCmd          = &(cmd.DW3_4.Value[0]);
     ResourceParams.bIsWritable     = true;
-    ResourceParams.dwOffset        = 
+    ResourceParams.dwOffset        =
         (outputSurface != nullptr ? outputSurface->dwOffset : inputSurface->dwOffset) + veboxOutputSurfCtrlBits.DW0.Value;
     m_veboxInterface->pfnAddResourceToCmd(m_osInterface, cmdBuffer, &ResourceParams);
 

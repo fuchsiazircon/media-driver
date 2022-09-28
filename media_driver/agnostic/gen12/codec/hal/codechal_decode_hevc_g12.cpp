@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017-2020, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -583,9 +583,15 @@ MOS_STATUS CodechalDecodeHevcG12::SetHucDmemParams (
     CODECHAL_DECODE_CHK_NULL_RETURN(dmemBuffer);
 
     CodechalResLock DmemLock(m_osInterface, dmemBuffer);
-    auto hucHevcS2LBss = (PHUC_HEVC_S2L_BSS_G12)DmemLock.Lock(CodechalResLock::writeOnly);
+
+    PHUC_HEVC_S2L_BSS_G12 hucHevcS2LBss = (PHUC_HEVC_S2L_BSS_G12)DmemLock.Lock(CodechalResLock::writeOnly);
 
     CODECHAL_DECODE_CHK_NULL_RETURN(hucHevcS2LBss);
+    hucHevcS2LBss->PictureBss.reserve.reserve_0 = 0;
+    hucHevcS2LBss->PictureBss.reserve.reserve_1 = 0;
+    hucHevcS2LBss->PictureBss.reserve.reserve_2 = 0;
+    hucHevcS2LBss->PictureBss.reserve.reserve_3 = 0;
+
     hucHevcS2LBss->ProductFamily = m_hucInterface->GetHucProductFamily();
     hucHevcS2LBss->RevId = m_hwInterface->GetPlatform().usRevId;
     hucHevcS2LBss->DummyRefIdxState = 
@@ -701,6 +707,11 @@ MOS_STATUS CodechalDecodeHevcG12::SetFrameStates ()
     CODECHAL_DECODE_CHK_NULL_RETURN(m_decodeParams.m_destSurface);
     CODECHAL_DECODE_CHK_NULL_RETURN(m_decodeParams.m_dataBuffer);
 
+    if (m_secureDecoder)
+    {
+        m_secureDecoder->EnableSampleGroupConstantIV();
+    }
+
     m_frameIdx++;
 
     // Check HuC_status2 Imem loaded bit, if 0,return error
@@ -710,7 +721,18 @@ MOS_STATUS CodechalDecodeHevcG12::SetFrameStates ()
     if (m_shortFormatInUse && m_frameIdx < 3 && m_statusQueryReportingEnabled &&
         (((m_decodeStatusBuf.m_decodeStatus->m_hucErrorStatus2 >> 32) & m_hucInterface->GetHucStatus2ImemLoadedMask()) == 0))
     {
+        if (!m_reportHucStatus)
+        {
+            MOS_USER_FEATURE_VALUE_WRITE_DATA userFeatureWriteData;
+            MOS_ZeroMemory(&userFeatureWriteData, sizeof(userFeatureWriteData));
+            userFeatureWriteData.Value.i32Data = true;
+            userFeatureWriteData.ValueID       = __MEDIA_USER_FEATURE_VALUE_HUC_LOAD_STATUS_ID;
+            MOS_UserFeature_WriteValues_ID(nullptr, &userFeatureWriteData, 1, m_osInterface->pOsContext);
+            m_reportHucStatus = true;
+        }
+
         CODECHAL_DECODE_ASSERTMESSAGE("HuC IMEM Loaded fails");
+        MT_ERR1(MT_DEC_HEVC, MT_DEC_HUC_ERROR_STATUS2, (m_decodeStatusBuf.m_decodeStatus->m_hucErrorStatus2 >> 32));
         return MOS_STATUS_UNKNOWN;
     }
 
@@ -747,10 +769,7 @@ MOS_STATUS CodechalDecodeHevcG12::SetFrameStates ()
         m_resDataBuffer = *(m_decodeParams.m_dataBuffer);
     }
 
-    if (m_hevcPicParams->RequestCRC)
-    {
-        m_reportFrameCrc = true;
-    }
+    m_reportFrameCrc = true;
 
     CODECHAL_DECODE_CHK_STATUS_RETURN(CheckAndCopyBitstream());
 
@@ -808,6 +827,39 @@ MOS_STATUS CodechalDecodeHevcG12::SetFrameStates ()
             }
         }
     }
+
+    if (!(CodecHalDecodeIsSCCIBCMode(m_hevcSccPicParams)))
+    {
+        uint8_t refCurrIndex   = -1;
+        uint8_t refBeforeIndex = -1;
+        uint8_t refAfterIndex  = -1;
+
+        for (int i = 0; i < CODECHAL_MAX_CUR_NUM_REF_FRAME_HEVC; i++)
+        {
+            uint8_t indexCurr   = m_hevcPicParams->RefPicSetLtCurr[i];
+            uint8_t indexBefore = m_hevcPicParams->RefPicSetStCurrBefore[i];
+            uint8_t indexAfter  = m_hevcPicParams->RefPicSetStCurrAfter[i];
+
+            if (indexCurr < CODEC_MAX_NUM_REF_FRAME_HEVC)
+            {
+                refCurrIndex = m_hevcPicParams->RefFrameList[indexCurr].FrameIdx;
+            }
+            if (indexBefore < CODEC_MAX_NUM_REF_FRAME_HEVC)
+            {
+                refBeforeIndex = m_hevcPicParams->RefFrameList[indexBefore].FrameIdx;
+            }
+            if (indexAfter < CODEC_MAX_NUM_REF_FRAME_HEVC)
+            {
+                refAfterIndex = m_hevcPicParams->RefFrameList[indexAfter].FrameIdx;
+            }
+
+            if ((refCurrIndex == m_hevcPicParams->CurrPic.FrameIdx) || (refBeforeIndex == m_hevcPicParams->CurrPic.FrameIdx) || (refAfterIndex == m_hevcPicParams->CurrPic.FrameIdx))
+            {
+                return MOS_STATUS_INVALID_PARAMETER;
+            }
+        }
+    }
+
 
     m_twoVersionsOfCurrDecPicFlag = 0;
     if (CodecHalDecodeIsSCCIBCMode(m_hevcSccPicParams))
@@ -932,6 +984,18 @@ MOS_STATUS CodechalDecodeHevcG12::SetFrameStates ()
     m_secondField =
         CodecHal_PictureIsBottomField(m_hevcPicParams->CurrPic);
 
+    if (m_pCodechalOcaDumper)
+    {
+        m_pCodechalOcaDumper->SetHevcDecodeParam(
+            m_hevcPicParams,
+            m_hevcExtPicParams,
+            m_hevcSccPicParams,
+            m_hevcSliceParams,
+            m_hevcExtSliceParams,
+            m_numSlices,
+            m_shortFormatInUse);
+    }
+
     CODECHAL_DEBUG_TOOL(
         m_debugInterface->m_currPic     = m_crrPic;
         m_debugInterface->m_secondField = m_secondField;
@@ -1017,6 +1081,7 @@ MOS_STATUS CodechalDecodeHevcG12::SetFrameStates ()
     {
         CodechalResLock bbLock(m_osInterface, &m_secondLevelBatchBuffer[m_secondLevelBatchBufferIndex].OsResource);
         uint8_t *bbBase = (uint8_t*)bbLock.Lock(CodechalResLock::writeOnly);
+        CODECHAL_DECODE_CHK_NULL_RETURN(bbBase);
 
         HevcDecodeSliceLongG12 hevcLong(this, m_hcpInterface, m_miInterface);
 
@@ -1603,10 +1668,11 @@ MOS_STATUS CodechalDecodeHevcG12::SendPictureLongFormat()
             {
                 m_debugInterface->m_refIndex = (uint16_t)n;
                 // dump mvdata
+                std::string mvBufDumpName = "_DEC_" + std::to_string(n);
                 CODECHAL_DECODE_CHK_STATUS_RETURN(m_debugInterface->DumpBuffer(
                     m_picMhwParams.PipeBufAddrParams->presColMvTempBuffer[n],
                     CodechalDbgAttr::attrMvData,
-                    "_DEC",
+                    mvBufDumpName.c_str(),
                     m_mvBufferSize));
             }
         }
@@ -1629,6 +1695,14 @@ MOS_STATUS CodechalDecodeHevcG12::SendPictureLongFormat()
         {
             CODECHAL_DECODE_CHK_STATUS_RETURN(StartStatusReport(cmdBufferInUse));
         }
+        else
+        {
+            CODECHAL_DECODE_CHK_STATUS_RETURN(NullHW::StartPredicate(m_miInterface, cmdBufferInUse));
+        }
+    }
+    else
+    {
+        CODECHAL_DECODE_CHK_STATUS_RETURN(NullHW::StartPredicate(m_miInterface, cmdBufferInUse));
     }
 
     if (CodecHalDecodeScalabilityIsScalableMode(m_scalabilityState))
@@ -1786,6 +1860,14 @@ MOS_STATUS CodechalDecodeHevcG12::AddPipeEpilog(
                 decodeStatusReport,
                 cmdBufferInUse));
         }
+        else
+        {
+            CODECHAL_DECODE_CHK_STATUS_RETURN(NullHW::StopPredicate(m_miInterface, cmdBufferInUse));
+        }
+    }
+    else
+    {
+        CODECHAL_DECODE_CHK_STATUS_RETURN(NullHW::StopPredicate(m_miInterface, cmdBufferInUse));
     }
 
     MOS_ZeroMemory(&flushDwParams, sizeof(flushDwParams));
@@ -1793,9 +1875,12 @@ MOS_STATUS CodechalDecodeHevcG12::AddPipeEpilog(
         cmdBufferInUse,
         &flushDwParams));
 
-    CODECHAL_DECODE_CHK_STATUS_RETURN(m_miInterface->AddMiBatchBufferEnd(
-        cmdBufferInUse,
-        nullptr));
+    if (!m_osInterface->pfnIsMismatchOrderProgrammingSupported())
+    {
+        CODECHAL_DECODE_CHK_STATUS_RETURN(m_miInterface->AddMiBatchBufferEnd(
+            cmdBufferInUse,
+            nullptr));
+    }
 
     return eStatus;
 }
@@ -2051,6 +2136,10 @@ MOS_STATUS CodechalDecodeHevcG12::DecodePrimitiveLevel()
     {
         CODECHAL_DECODE_CHK_STATUS_RETURN(AddPipeEpilog(cmdBufferInUse, scdryCmdBuffer));
     }
+    else
+    {
+        CODECHAL_DECODE_CHK_STATUS_RETURN(NullHW::StopPredicate(m_miInterface, cmdBufferInUse));
+    }
 
     m_osInterface->pfnReturnCommandBuffer(m_osInterface, &primCmdBuffer, 0);
     if (CodecHalDecodeScalabilityIsScalableMode(m_scalabilityState) && MOS_VE_SUPPORTED(m_osInterface))
@@ -2104,10 +2193,13 @@ MOS_STATUS CodechalDecodeHevcG12::DecodePrimitiveLevel()
     if (MOS_VE_SUPPORTED(m_osInterface) && CodecHalDecodeScalabilityIsScalableMode(m_scalabilityState))
     {
         submitCommand = CodecHalDecodeScalabilityIsToSubmitCmdBuffer_G12(m_scalabilityState);
+
+        HalOcaInterface::DumpCodechalParam(scdryCmdBuffer, *m_osInterface->pOsContext, m_pCodechalOcaDumper, CODECHAL_HEVC);
         HalOcaInterface::On1stLevelBBEnd(scdryCmdBuffer, *m_osInterface);
     }
     else
     {
+        HalOcaInterface::DumpCodechalParam(primCmdBuffer, *m_osInterface->pOsContext, m_pCodechalOcaDumper, CODECHAL_HEVC);
         HalOcaInterface::On1stLevelBBEnd(primCmdBuffer, *m_osInterface);
     }
 
@@ -2200,6 +2292,11 @@ MOS_STATUS CodechalDecodeHevcG12::InitMmcState()
     m_mmc = MOS_New(CodechalMmcDecodeHevcG12, m_hwInterface, this);
     CODECHAL_DECODE_CHK_NULL_RETURN(m_mmc);
 #endif
+    if (m_osInterface->pfnIsMismatchOrderProgrammingSupported())
+    {
+        m_mmc->SetMmcDisabled();
+    }
+
     return MOS_STATUS_SUCCESS;
 }
 

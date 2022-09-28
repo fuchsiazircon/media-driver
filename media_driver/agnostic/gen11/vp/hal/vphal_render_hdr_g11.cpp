@@ -27,7 +27,8 @@
 #if !EMUL
 
 #include "vphal_render_hdr_g11.h"
-#include "renderhal.h"
+#include "renderhal_legacy.h"
+#include "mos_interface.h"
 
 static const std::string DumpRoot("C:\\temp\\");
 static const std::string OutputDumpDirectory(DumpRoot + "Output\\");
@@ -101,9 +102,9 @@ template <typename T>void mat_mul_float(T *m1, T *m2, T *m3, short m_size, short
 
 static void CalcCCMMatrix()
 {
-    float mat_rgb2xyz_src[3][3], mat_rgb2xyz_dst[3][3];
-    float mat_xyz[3][3], mat_invxyz[3][3];
-    float matW[3], matE[3];
+    float mat_rgb2xyz_src[3][3] = {}, mat_rgb2xyz_dst[3][3] = {};
+    float mat_xyz[3][3] = {}, mat_invxyz[3][3] = {};
+    float matW[3] = {}, matE[3] = {};
 
     float fccmSrcZR, fccmSrcZG, fccmSrcZB, fccmSrcZW;
     float fccmDstZR, fccmDstZG, fccmDstZB, fccmDstZW;
@@ -323,7 +324,7 @@ void Hdr3DLutGenerator::AllocateResources()
     m_hdr3DLutSysBuffer = MOS_NewArray(uint8_t, m_lutSizeInBytes);
     Init3DLutSurface();
     // Allocate 3DLut Surface
-    m_hdr3DLutSurface = MOS_New(VpCmSurfaceHolder<CmSurface2D>, lutWidth, lutHeight, 1, ConvertMosFmtToGmmFmt(Format_A8R8G8B8), m_cmContext);
+    m_hdr3DLutSurface = MOS_New(VpCmSurfaceHolder<CmSurface2D>, lutWidth, lutHeight, 1, MosInterface::MosFmtToGmmFmt(Format_A8R8G8B8), m_cmContext);
     m_hdr3DLutSurface->GetCmSurface()->WriteSurface(m_hdr3DLutSysBuffer, nullptr);
 
     // Allocate Coefficient Surface in GPU memory
