@@ -83,7 +83,7 @@ class IntelDriver(CommonDriver):
         self.symbol_input_names = [
             "build-intel-media-driver/install/strip/iHD_drv_video.so.debug",
             "build-intel-media-driver/install/strip/libva-magma.so.2.debug",
-            "build-intel-media-driver/install/strip/libigdgmm.so.11.debug",
+            "build-intel-media-driver/install/strip/libigdgmm.so.12.debug",
             "build-intel-media-driver/install/strip/libva.so.2.debug",
         ]
         # Path to unstripped codec_runner_intel_gen varies depending on whether variants are used in

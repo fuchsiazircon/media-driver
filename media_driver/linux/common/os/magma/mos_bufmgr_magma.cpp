@@ -441,8 +441,6 @@ MagmaBufMgr::MagmaBufMgr(magma_connection_t connection, uint32_t device_id) :
     mos_bufmgr::bo_unreference = bufmgr_bo_unreference;
     mos_bufmgr::bo_map = bufmgr_bo_map;
     mos_bufmgr::bo_unmap = bufmgr_bo_unmap;
-    mos_bufmgr::bo_subdata = bufmgr_bo_subdata;
-    mos_bufmgr::bo_get_subdata = bufmgr_bo_get_subdata;
     mos_bufmgr::bo_wait_rendering = bufmgr_bo_wait_rendering;
     mos_bufmgr::bo_pad_to_size = bufmgr_bo_pad_to_size;
     mos_bufmgr::bo_emit_reloc = bufmgr_bo_emit_reloc;

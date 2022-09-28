@@ -333,3 +333,8 @@ int bufmgr_bo_references(struct mos_linux_bo *bo, struct mos_linux_bo *target_bo
     LOG_VERBOSE("bufmgr_bo_references not implemented");
     return 0;
 }
+
+void mos_bufmgr_gem_enable_softpin(struct mos_bufmgr *bufmgr, bool va1m_align)
+{
+    LOG_VERBOSE("bufmgr_gem_enable_softpin not implemented");
+}

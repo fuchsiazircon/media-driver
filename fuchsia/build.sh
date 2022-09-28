@@ -96,10 +96,10 @@ $CLANG_DIR/bin/llvm-strip $OUT_DIR/install/lib/libva-magma.so.2 -o $OUT_DIR/inst
 ls -l $OUT_DIR/install/lib/libva-magma.so.2
 $CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/lib/libva-magma.so.2
 
-cp $OUT_DIR/install/lib/libigdgmm.so.11 $OUT_DIR/install/strip/libigdgmm.so.11.debug
-$CLANG_DIR/bin/llvm-strip $OUT_DIR/install/lib/libigdgmm.so.11 -o $OUT_DIR/install/strip/libigdgmm.so.11
-ls -l $OUT_DIR/install/lib/libigdgmm.so.11
-$CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/lib/libigdgmm.so.11
+cp $OUT_DIR/install/lib/libigdgmm.so.12 $OUT_DIR/install/strip/libigdgmm.so.12.debug
+$CLANG_DIR/bin/llvm-strip $OUT_DIR/install/lib/libigdgmm.so.12 -o $OUT_DIR/install/strip/libigdgmm.so.12
+ls -l $OUT_DIR/install/lib/libigdgmm.so.12
+$CLANG_DIR/bin/llvm-readelf --needed-libs $OUT_DIR/install/lib/libigdgmm.so.12
 
 cp $OUT_DIR/install/./iHD_drv_video.so $OUT_DIR/install/strip/iHD_drv_video.so.debug
 $CLANG_DIR/bin/llvm-strip $OUT_DIR/install/./iHD_drv_video.so -o $OUT_DIR/install/strip/iHD_drv_video.so

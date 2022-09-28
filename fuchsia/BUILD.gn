@@ -46,8 +46,8 @@ group("va-magma") {
 }
 
 resource("gmmlib-resource") {
-  sources = [ "$va_install_root/strip/libigdgmm.so.11" ]
-  outputs = [ "lib/libigdgmm.so.11" ]
+  sources = [ "$va_install_root/strip/libigdgmm.so.12" ]
+  outputs = [ "lib/libigdgmm.so.12" ]
 }
 
 resource("va-intel-resource") {
@@ -63,11 +63,11 @@ if (current_toolchain == default_toolchain) {
     outputs = [
       "$va_install_root/strip/libva.so.2",
       "$va_install_root/strip/libva-magma.so.2",
-      "$va_install_root/strip/libigdgmm.so.11",
+      "$va_install_root/strip/libigdgmm.so.12",
       "$va_install_root/strip/iHD_drv_video.so",
       "$va_install_root/strip/libva.so.2.debug",
       "$va_install_root/strip/libva-magma.so.2.debug",
-      "$va_install_root/strip/libigdgmm.so.11.debug",
+      "$va_install_root/strip/libigdgmm.so.12.debug",
       "$va_install_root/strip/iHD_drv_video.so.debug",
     ]
 
@@ -107,8 +107,8 @@ if (current_toolchain == default_toolchain) {
   }
 
   build_id_entry("libigdgmm_build_id") {
-    stripped = "$va_install_root/strip/libigdgmm.so.11"
-    debug = "$va_install_root/strip/libigdgmm.so.11.debug"
+    stripped = "$va_install_root/strip/libigdgmm.so.12"
+    debug = "$va_install_root/strip/libigdgmm.so.12.debug"
     deps = [ ":out-of-tree-build" ]
   }
 
