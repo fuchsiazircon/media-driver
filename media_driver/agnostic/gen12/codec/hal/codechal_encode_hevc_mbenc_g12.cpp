@@ -568,6 +568,8 @@ MOS_STATUS CodecHalHevcMbencG12::SetupKernelArgsB()
     int idx = 0;
     SurfaceIndex *surfIndex = nullptr;
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_combinedBuffer1->GetIndex(surfIndex));
+
+    CODECHAL_ENCODE_CHK_NULL_RETURN(surfIndex);
     (*m_surfIndexArray)[idx++][m_mfeEncodeParams.streamId] = *surfIndex;
 
     //Setup second combined 1D surface
@@ -1069,8 +1071,7 @@ MOS_STATUS CodecHalHevcMbencG12::EncodeMbEncKernel(
     }
 
     CODECHAL_DEBUG_TOOL(
-        CODEC_REF_LIST currRefList;
-        currRefList        = *(m_refList[m_currReconstructedPic.FrameIdx]);
+        CODEC_REF_LIST currRefList = *(m_refList[m_currReconstructedPic.FrameIdx]);
         currRefList.RefPic = m_currOriginalPic;
 
         m_debugInterface->m_currPic            = m_currOriginalPic;
@@ -1091,6 +1092,11 @@ MOS_STATUS CodecHalHevcMbencG12::EncodeMbEncKernel(
             "CombinedBuffer2",
             m_encBCombinedBuffer2[m_currRecycledBufIdx].dwSize,
             0,
+            CODECHAL_MEDIA_STATE_HEVC_B_MBENC));
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_debugInterface->DumpSurface(
+            m_swScoreboardState->GetCurSwScoreboardSurface(),
+            CodechalDbgAttr::attrOutput,
+            "SBoutSurface",
             CODECHAL_MEDIA_STATE_HEVC_B_MBENC));
     )
 
@@ -1702,6 +1708,13 @@ MOS_STATUS CodecHalHevcMbencG12::SetupSurfacesB()
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_cmDev->UpdateSurface2D(
         &m_swScoreboardState->GetCurSwScoreboardSurface()->OsResource,
         m_swScoreboardSurf));
+
+    CODECHAL_DEBUG_TOOL(
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_debugInterface->DumpSurface(
+            m_swScoreboardState->GetCurSwScoreboardSurface(),
+            CodechalDbgAttr::attrOutput,
+            "SBinSurface",
+            CODECHAL_MEDIA_STATE_HEVC_B_MBENC));)
 
     if ((!m_mbQpDataEnabled) || (m_brcEnabled))
     {

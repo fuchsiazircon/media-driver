@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017-2018, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -29,6 +29,7 @@
 #define _MHW_VDBOX_HUC_GENERIC_H_
 
 #include "mhw_vdbox_huc_interface.h"
+#include "mhw_cp_interface.h"
 
 //!  MHW Vdbox Huc generic interface
 /*!
@@ -38,7 +39,6 @@ template <class THucCmds, class TMiCmds>
 class MhwVdboxHucInterfaceGeneric : public MhwVdboxHucInterface
 {
 protected:
-    #define PATCH_LIST_COMMAND(x)  (x##_NUMBER_OF_ADDRESSES)
     //!
     //! \enum     CommandsNumberOfAddresses
     //! \brief    Commands number of addresses
@@ -93,7 +93,7 @@ protected:
         uint32_t standard = CodecHal_GetStandardFromMode(mode);
         uint32_t numSlices = 1;
         uint32_t numStoreDataImm = 1;
-        uint32_t numStoreReg = 1;
+        uint32_t numStoreReg = 3;
 
         MHW_MI_CHK_NULL(commandsSize);
         MHW_MI_CHK_NULL(patchListSize);
@@ -148,7 +148,7 @@ protected:
         else if (mode == CODECHAL_ENCODE_MODE_AVC)
         {
             numStoreDataImm = 2;
-            numStoreReg     = 2;
+            numStoreReg     = 4;
 
             maxSize +=
                 2 * TMiCmds::MI_CONDITIONAL_BATCH_BUFFER_END_CMD::byteSize;
@@ -332,6 +332,7 @@ protected:
 
         if (params->presHucDataSource)
         {
+            cmd.HucDataSourceAttributes.DW0.Value |= m_cacheabilitySettings[MOS_CODEC_RESOURCE_USAGE_SURFACE_UNCACHED].Value;
             resourceParams.presResource = params->presHucDataSource;
             resourceParams.dwOffset = 0;
             resourceParams.pdwCmd = (cmd.HucDataSourceBaseAddress.DW0_1.Value);
@@ -414,6 +415,7 @@ protected:
 
         if (params->presDataBuffer)
         {
+            cmd.HucIndirectStreamInObjectbaseAttributes.DW0.Value |= m_cacheabilitySettings[MOS_CODEC_RESOURCE_USAGE_SURFACE_UNCACHED].Value;
             resourceParams.presResource = params->presDataBuffer;
             resourceParams.dwOffset = params->dwDataOffset;
             resourceParams.pdwCmd = cmd.HucIndirectStreamInObjectbaseAddress.DW0_1.Value;
@@ -430,6 +432,7 @@ protected:
         if (params->presStreamOutObjectBuffer)
         {
             // base address of the stream out buffer
+            cmd.HucIndirectStreamOutObjectbaseAttributes.DW0.Value |= m_cacheabilitySettings[MOS_CODEC_RESOURCE_USAGE_SURFACE_UNCACHED].Value;
             resourceParams.presResource = params->presStreamOutObjectBuffer;
             resourceParams.dwOffset = params->dwStreamOutObjectOffset;
             resourceParams.pdwCmd = cmd.HucIndirectStreamOutObjectbaseAddress.DW0_1.Value;

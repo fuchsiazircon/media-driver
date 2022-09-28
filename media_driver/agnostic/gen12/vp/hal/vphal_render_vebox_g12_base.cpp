@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2011-2020, Intel Corporation
+* Copyright (c) 2011-2022, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -34,6 +34,8 @@
 #if defined(ENABLE_KERNELS) && !defined(_FULL_OPEN_SOURCE)
 #include "igvpkrn_isa_g12_tgllp.h"
 #endif
+#include "vphal_render_hdr_3dlut_g12.h"
+
 const char g_KernelDNDI_Str_g12[KERNEL_VEBOX_BASE_MAX][MAX_PATH] =
 {
     DBG_TEXT("Reserved"),
@@ -579,6 +581,8 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::AllocateResources()
     PVPHAL_VEBOX_STATE_G12_BASE pVeboxState = this;
     PVPHAL_VEBOX_RENDER_DATA    pRenderData = GetLastExecRenderData();
     uint8_t                     InitValue;
+    Mos_MemPool                 memTypeSurfVideoMem = MOS_MEMPOOL_VIDEOMEMORY;
+    MOS_TILE_MODE_GMM           tileModeByForce = MOS_TILE_UNSET_GMM;
 
     bAllocated              = false;
     bSurfCompressible       = false;
@@ -595,6 +599,11 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::AllocateResources()
     if (NullHW::IsEnabled())
     {
         InitValue = 0x80;
+    }
+
+    if (MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrLimitedLMemBar))
+    {
+        memTypeSurfVideoMem = MOS_MEMPOOL_DEVICEMEMORY;
     }
 
     GetOutputSurfParams(format, TileType);
@@ -649,7 +658,11 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::AllocateResources()
                 pVeboxState->m_currentSurface->dwHeight,
                 bFFDISurfCompressible,
                 FFDISurfCompressionMode,
-                &bAllocated));
+                &bAllocated,
+                MOS_HW_RESOURCE_DEF_MAX,
+                MOS_TILE_UNSET_GMM,
+                memTypeSurfVideoMem,
+                VPP_INTER_RESOURCE_NOTLOCKABLE));
 
             pVeboxState->FFDISurfaces[i]->SampleType = SampleType;
 
@@ -671,8 +684,8 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::AllocateResources()
             if (bAllocated)
             {
                 // Report Compress Status
-                m_reporting->FFDICompressible = bSurfCompressible;
-                m_reporting->FFDICompressMode = (uint8_t)(SurfCompressionMode);
+                m_reporting->GetFeatures().ffdiCompressible = bSurfCompressible;
+                m_reporting->GetFeatures().ffdiCompressMode = (uint8_t)(SurfCompressionMode);
             }
         }
     }
@@ -707,6 +720,14 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::AllocateResources()
         FFDNSurfCompressionMode = SurfCompressionMode;
     }
 
+    tileModeByForce = MOS_TILE_UNSET_GMM;
+    //DN output surface must be tile64 only when input format is bayer
+    if (!MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrTileY) &&
+        IS_BAYER_FORMAT(pVeboxState->m_currentSurface->Format))
+    {
+        VPHAL_RENDER_NORMALMESSAGE("tilemode: media support tile encoding 1");
+        tileModeByForce = MOS_TILE_64_GMM;
+    }
     // Allocate FFDN surfaces---------------------------------------------------
     if (IsFFDNSurfNeeded())
     {
@@ -723,7 +744,11 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::AllocateResources()
                 pVeboxState->m_currentSurface->dwHeight,
                 bFFDNSurfCompressible,
                 FFDNSurfCompressionMode,
-                &bAllocated));
+                &bAllocated,
+                MOS_HW_RESOURCE_DEF_MAX,
+                tileModeByForce,
+                memTypeSurfVideoMem,
+                VPP_INTER_RESOURCE_NOTLOCKABLE));
 
             // if allocated, pVeboxState->PreviousSurface is not valid for DN reference.
             if (bAllocated)
@@ -764,8 +789,8 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::AllocateResources()
             if (bAllocated)
             {
                 // Report Compress Status
-                m_reporting->FFDNCompressible = bFFDNSurfCompressible;
-                m_reporting->FFDNCompressMode = (uint8_t)(FFDNSurfCompressionMode);
+                m_reporting->GetFeatures().ffdnCompressible = bFFDNSurfCompressible;
+                m_reporting->GetFeatures().ffdnCompressMode = (uint8_t)(FFDNSurfCompressionMode);
             }
         }
     }
@@ -789,6 +814,12 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::AllocateResources()
         pRenderData->pRenderTarget->rcMaxSrc = pVeboxState->m_currentSurface->rcMaxSrc;
     }
 
+    tileModeByForce = MOS_TILE_UNSET_GMM;
+    if (!MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrTileY))
+    {
+        VPHAL_RENDER_NORMALMESSAGE("tilemode: media support tile encoding 1");
+        tileModeByForce = MOS_TILE_64_GMM;
+    }
     // Allocate STMM (Spatial-Temporal Motion Measure) Surfaces------------------
     if (IsSTMMSurfNeeded())
     {
@@ -808,15 +839,17 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::AllocateResources()
                 pVeboxState->m_currentSurface->dwHeight,
                 bSurfCompressible,
                 SurfCompressionMode,
-                &bAllocated));
+                &bAllocated,
+                MOS_HW_RESOURCE_DEF_MAX,
+                tileModeByForce));
 
             if (bAllocated)
             {
                 VPHAL_RENDER_CHK_STATUS(VeboxInitSTMMHistory(i));
 
                 // Report Compress Status
-                m_reporting->STMMCompressible = bSurfCompressible;
-                m_reporting->STMMCompressMode = (uint8_t)(SurfCompressionMode);
+                m_reporting->GetFeatures().stmmCompressible = bSurfCompressible;
+                m_reporting->GetFeatures().stmmCompressMode = (uint8_t)(SurfCompressionMode);
             }
         }
     }
@@ -990,39 +1023,37 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::AllocateResources()
 
     if (pRenderData->bHdr3DLut)
     {
-        // Allocate 3DLut Table Surface
-        const uint32_t dwSegSize = 65;
-        const uint32_t dwMulSize = 128;
-        uint32_t dwSizeInBytes = dwSegSize * dwSegSize * dwMulSize * 8;
-        VPHAL_RENDER_CHK_STATUS(VpHal_ReAllocateSurface(
-            pOsInterface,
-            &pVeboxState->Vebox3DLookUpTables,
-            "Vebox3DLutTableSurface_g12",
-            Format_Buffer,
-            MOS_GFXRES_BUFFER,
-            MOS_TILE_LINEAR,
-            dwSizeInBytes,
-            1,
-            false,
-            MOS_MMC_DISABLED,
-            &bAllocated));
-
-        if (nullptr == m_hdr3DLutGenerator)
+        if (pVeboxState->m_currentSurface->p3DLutParams)
         {
-#if defined(ENABLE_KERNELS) && !defined(_FULL_OPEN_SOURCE)
-            PRENDERHAL_INTERFACE pRenderHal = pVeboxState->m_pRenderHal;
-            m_hdr3DLutGenerator = MOS_New(Hdr3DLutGenerator, pRenderHal, IGVP3DLUT_GENERATION_G12_TGLLP, IGVP3DLUT_GENERATION_G12_TGLLP_SIZE);
-#endif
+            pVeboxState->Vebox3DLookUpTables = *(pVeboxState->m_currentSurface->p3DLutParams->pExt3DLutSurface);
         }
-    }
-    else
-    {
-        // Free 3DLook Up table surface for VEBOX
-        pOsInterface->pfnFreeResource(
-            pOsInterface,
-            &pVeboxState->Vebox3DLookUpTables.OsResource);
+        else
+        {
+            // Allocate 3DLut Table Surface
+            const uint32_t dwSegSize = 65;
+            const uint32_t dwMulSize = 128;
+            uint32_t dwSizeInBytes = dwSegSize * dwSegSize * dwMulSize * 8;
+            VPHAL_RENDER_CHK_STATUS(VpHal_ReAllocateSurface(
+                pOsInterface,
+                &pVeboxState->Vebox3DLookUpTables,
+                "Vebox3DLutTableSurface_g12",
+                Format_Buffer,
+                MOS_GFXRES_BUFFER,
+                MOS_TILE_LINEAR,
+                dwSizeInBytes,
+                1,
+                false,
+                MOS_MMC_DISABLED,
+                &bAllocated));
 
-        MOS_Delete(m_hdr3DLutGenerator);
+            if (nullptr == m_hdr3DLutGenerator)
+            {
+#if defined(ENABLE_KERNELS) && !defined(_FULL_OPEN_SOURCE)
+                PRENDERHAL_INTERFACE pRenderHal = pVeboxState->m_pRenderHal;
+                m_hdr3DLutGenerator             = MOS_New(Hdr3DLutGeneratorG12, pRenderHal, m_hdr3DLutKernelBinary, m_hdr3DLutKernelBinarySize);
+#endif
+            }
+        }
     }
 
 finish:
@@ -1044,6 +1075,19 @@ void VPHAL_VEBOX_STATE_G12_BASE::FreeResources()
     PVPHAL_VEBOX_STATE_G12_BASE pVeboxState  = this;
     PMOS_INTERFACE              pOsInterface = pVeboxState->m_pOsInterface;
     VPHAL_RENDER_CHK_NULL_NO_STATUS(pOsInterface);
+
+    // Free 3DLook Up table surface which is allocated in VEBOX
+    // If it is the external surface, the external needs to call free explicitly
+    // e.g. pVeboxState->m_currentSurface->p3DLutParams->pExt3DLutSurface
+    // is allocated by App, passed to driver for VEBOX access, this surface should
+    // be freed by App instead of driver.
+    if ((pVeboxState->m_currentSurface) &&
+        (pVeboxState->m_currentSurface->p3DLutParams == NULL))
+    {
+        pOsInterface->pfnFreeResource(
+            pOsInterface,
+            &pVeboxState->Vebox3DLookUpTables.OsResource);
+    }
 
     // Free FFDI surfaces
     for (int i = 0; i < pVeboxState->iNumFFDISurfaces; i++)
@@ -1102,31 +1146,12 @@ void VPHAL_VEBOX_STATE_G12_BASE::FreeResources()
         &pVeboxState->VeboxTempSurface.OsResource);
 #endif
 
-    // Free SFC temp surface
-    pOsInterface->pfnFreeResource(
-        pOsInterface,
-        &pVeboxState->SfcTempSurface.OsResource);
-    MOS_SafeFreeMemory(SfcTempSurface.pBlendingParams);
-    MOS_SafeFreeMemory(SfcTempSurface.pLumaKeyParams);
-
-    // Free SFC temp surface
-    pOsInterface->pfnFreeResource(
-      pOsInterface,
-      &pVeboxState->Sfc2ndTempSurface.OsResource);
-    MOS_SafeFreeMemory(Sfc2ndTempSurface.pBlendingParams);
-    MOS_SafeFreeMemory(Sfc2ndTempSurface.pLumaKeyParams);
-
     // Free SFC resources
     if (MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrSFCPipe) &&
         m_sfcPipeState)
     {
         m_sfcPipeState->FreeResources();
     }
-
-    // Free 3DLook Up table surface for VEBOX
-    pOsInterface->pfnFreeResource(
-        pOsInterface,
-        &pVeboxState->Vebox3DLookUpTables.OsResource);
 
     MOS_Delete(m_hdr3DLutGenerator);
 
@@ -1202,6 +1227,13 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::SetupDiIecpStateForOutputSurf(
             MOS_ZeroMemory(&VeboxSurfCntlParams, sizeof(VeboxSurfCntlParams));
             VeboxSurfCntlParams.bIsCompressed   = pSurface->bIsCompressed;
             VeboxSurfCntlParams.CompressionMode = pSurface->CompressionMode;
+
+            if (pSurface->OsResource.bUncompressedWriteNeeded)
+            {
+                VPHAL_RENDER_NORMALMESSAGE("Vebox uncompressed write needed as previous write need clear ");
+                VeboxSurfCntlParams.CompressionMode = MOS_MMC_RC;
+            }
+
             VPHAL_RENDER_CHK_STATUS(pVeboxInterface->AddVeboxSurfaceControlBits(
                 &VeboxSurfCntlParams,
                 (uint32_t *)&(pVeboxDiIecpCmdParams->CurrOutputSurfCtrl.Value)));
@@ -2310,19 +2342,38 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::SetupVeboxState(
             true));
         pVeboxStateCmdParams->Vebox3DLookUpTablesSurfCtrl.Value = pVeboxState->DnDiSurfMemObjCtl.Vebox3DLookUpTablesSurfMemObjCtl;
 
-        if (m_hdr3DLutGenerator)
-        {
-            m_hdr3DLutGenerator->Render(
-                pRenderData->uiMaxDisplayLum,
-                pRenderData->uiMaxContentLevelLum,
-                pRenderData->hdrMode,
-                &pVeboxState->Vebox3DLookUpTables);
-        }
-
         pLUT3D->ArbitrationPriorityControl = 0;
         pLUT3D->Lut3dEnable                = true;
-        // 65^3 is the default.
-        pLUT3D->Lut3dSize                  =  2;
+        pLUT3D->Lut3dSize                  = 2;
+
+        if (pVeboxState->m_currentSurface->p3DLutParams)
+        {
+            if (pVeboxState->m_currentSurface->p3DLutParams->LutSize == 17)
+            {
+                pLUT3D->Lut3dSize = 1;
+            }
+            else if (pVeboxState->m_currentSurface->p3DLutParams->LutSize == 33)
+            {
+                pLUT3D->Lut3dSize = 0;
+            }
+            else if (pVeboxState->m_currentSurface->p3DLutParams->LutSize == 65)
+            {
+                pLUT3D->Lut3dSize = 2;
+            }
+        }
+        else
+        {
+            if (m_hdr3DLutGenerator)
+            {
+                m_hdr3DLutGenerator->Render(
+                    pRenderData->uiMaxDisplayLum,
+                    pRenderData->uiMaxContentLevelLum,
+                    pRenderData->hdrMode,
+                    &pVeboxState->Vebox3DLookUpTables);
+            }
+            // 65^3 is the default.
+            pLUT3D->Lut3dSize = 2;
+        }
     }
 
 finish:
@@ -2347,6 +2398,9 @@ VPHAL_OUTPUT_PIPE_MODE VPHAL_VEBOX_STATE_G12_BASE::GetOutputPipe(
     VPHAL_RENDER_CHK_NULL_NO_STATUS(pcRenderParams);
     VPHAL_RENDER_CHK_NULL_NO_STATUS(pRenderData);
     VPHAL_RENDER_CHK_NULL_NO_STATUS(pSrcSurface);
+    VPHAL_RENDER_CHK_NULL_NO_STATUS(pcRenderParams->pTarget[0]);
+
+    pTarget             = pcRenderParams->pTarget[0];
 
     bCompBypassFeasible = IS_COMP_BYPASS_FEASIBLE(pRenderData->bCompNeeded, pcRenderParams, pSrcSurface);
 
@@ -2369,6 +2423,15 @@ VPHAL_OUTPUT_PIPE_MODE VPHAL_VEBOX_STATE_G12_BASE::GetOutputPipe(
         goto finish;
     }
 
+    // Let Kernel to output P010 instead of VEBOX output
+    if (pSrcSurface->p3DLutParams &&
+        (pTarget->Format == Format_P010 ||
+         pTarget->Format == Format_P016))
+    {
+        OutputPipe = VPHAL_OUTPUT_PIPE_MODE_COMP;
+        goto finish;
+    }
+
     bOutputPipeVeboxFeasible = IS_OUTPUT_PIPE_VEBOX_FEASIBLE(pVeboxState, pcRenderParams, pSrcSurface);
     if (bOutputPipeVeboxFeasible)
     {
@@ -2381,9 +2444,6 @@ VPHAL_OUTPUT_PIPE_MODE VPHAL_VEBOX_STATE_G12_BASE::GetOutputPipe(
         OutputPipe = VPHAL_OUTPUT_PIPE_MODE_COMP;
         goto finish;
     }
-
-    pTarget             = pcRenderParams->pTarget[0];
-    VPHAL_RENDER_CHK_NULL_NO_STATUS(pcRenderParams->pTarget[0]);
 
     bHDRToneMappingNeed = (pSrcSurface->pHDRParams || pTarget->pHDRParams);
     // Check if SFC can be the output pipe
@@ -2415,6 +2475,28 @@ VPHAL_OUTPUT_PIPE_MODE VPHAL_VEBOX_STATE_G12_BASE::GetOutputPipe(
         {
             OutputPipe              = VPHAL_OUTPUT_PIPE_MODE_VEBOX;
             pTarget->bFastColorFill = true;
+            
+            if (pTarget->bIsCompressed &&
+                pTarget->CompressionMode == MOS_MMC_MC &&
+                (pSrcSurface->rcDst.bottom - pSrcSurface->rcDst.top) % 8 != 0)
+            {
+                //If FastColorFill is enabled, pTarget will be shared by VE and Render
+                //Upper rectangle in pTarget will be used by VE
+                //Bottom rectangle in pTarget will be used by Render
+                //If upper rectangle height is not a multiple of 8 unit When MMC is enabled,    
+                //we need to decompress the target surface to avoid output corruption
+                MOS_STATUS eStatus = m_pOsInterface->pfnDecompResource(m_pOsInterface, &pTarget->OsResource);
+                if(eStatus == MOS_STATUS_SUCCESS)
+                {
+                    pTarget->bIsCompressed     = false;
+                    pTarget->CompressionMode   = MOS_MMC_DISABLED;
+                    pTarget->CompressionFormat = 0;
+                }
+                else
+                {
+                    VPHAL_RENDER_ASSERTMESSAGE("FastColorFill is enabled and decompress target surface failed");
+                }
+            }
         }
         pTarget->rcDst.bottom = lTargetBottom;
     }
@@ -2527,6 +2609,7 @@ bool VPHAL_VEBOX_STATE_G12_BASE::IsNeeded(
             (uint32_t)pSrcSurface->rcSrc.right < pSrcSurface->dwWidth))
     {
         pSrcSurface->bVEBOXCroppingUsed = true;
+        pRenderTarget->bVEBOXCroppingUsed = true;
         VPHAL_RENDER_NORMALMESSAGE("bVEBOXCroppingUsed = true, pSrcSurface->rcSrc.bottom: %d, pSrcSurface->rcSrc.right: %d; pSrcSurface->dwHeight: %d, pSrcSurface->dwHeight: %d;",
             (uint32_t)pSrcSurface->rcSrc.bottom,
             (uint32_t)pSrcSurface->rcSrc.right,
@@ -2536,6 +2619,7 @@ bool VPHAL_VEBOX_STATE_G12_BASE::IsNeeded(
     else
     {
         pSrcSurface->bVEBOXCroppingUsed = false;
+        pRenderTarget->bVEBOXCroppingUsed = false;
     }
 
     // Set MMC State
@@ -2748,6 +2832,10 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::SetupSurfaceStatesForDenoise()
     PVPHAL_VEBOX_STATE_G12_BASE    pVeboxState = this;
     PVPHAL_VEBOX_RENDER_DATA       pRenderData = GetLastExecRenderData();
 
+    VPHAL_RENDER_CHK_NULL(pVeboxState);
+    VPHAL_RENDER_CHK_NULL(pVeboxState->m_pRenderHal);
+    VPHAL_RENDER_CHK_NULL(pVeboxState->m_pOsInterface);
+
     eStatus      = MOS_STATUS_SUCCESS;
     pRenderHal   = pVeboxState->m_pRenderHal;
     pOsInterface = pVeboxState->m_pOsInterface;
@@ -2798,11 +2886,14 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::SetupSurfaceStatesForDenoise()
     MOS_ZeroMemory(&SurfaceParams, sizeof(SurfaceParams));
 
     SurfaceParams.Type             = pRenderHal->SurfaceTypeDefault;
-    SurfaceParams.bRenderTarget    = true;
+    SurfaceParams.isOutput    = true;
     SurfaceParams.bWidthInDword_Y  = true;
     SurfaceParams.bWidthInDword_UV = true;
     SurfaceParams.Boundary         = RENDERHAL_SS_BOUNDARY_ORIGINAL;
     SurfaceParams.bWidth16Align    = false;
+    SurfaceParams.MemObjCtl = (pRenderHal->pOsInterface->pfnCachePolicyGetMemoryObject(
+        MOS_MP_RESOURCE_USAGE_DEFAULT,
+        pRenderHal->pOsInterface->pfnGetGmmClientContext(pRenderHal->pOsInterface))).DwordValue;
 
     VPHAL_RENDER_CHK_STATUS(VpHal_CommonSetSurfaceForHwAccess(
         pRenderHal,
@@ -2817,11 +2908,14 @@ MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::SetupSurfaceStatesForDenoise()
     MOS_ZeroMemory(&SurfaceParams, sizeof(SurfaceParams));
 
     SurfaceParams.Type             = pRenderHal->SurfaceTypeDefault;
-    SurfaceParams.bRenderTarget    = true;
+    SurfaceParams.isOutput    = true;
     SurfaceParams.bWidthInDword_Y  = true;
     SurfaceParams.bWidthInDword_UV = true;
     SurfaceParams.Boundary         = RENDERHAL_SS_BOUNDARY_ORIGINAL;
     SurfaceParams.bWidth16Align    = false;
+    SurfaceParams.MemObjCtl = (pRenderHal->pOsInterface->pfnCachePolicyGetMemoryObject(
+        MOS_MP_RESOURCE_USAGE_DEFAULT,
+        pRenderHal->pOsInterface->pfnGetGmmClientContext(pRenderHal->pOsInterface))).DwordValue;
 
     VPHAL_RENDER_CHK_STATUS(VpHal_CommonSetSurfaceForHwAccess(
         pRenderHal,
@@ -2938,7 +3032,9 @@ void VPHAL_VEBOX_STATE_G12_BASE::VeboxSetRenderingFlags(
         bToneMapping = true;
     }
     pRenderData->bHdr3DLut = bToneMapping;
-    VPHAL_RENDER_NORMALMESSAGE("Enable 3DLut for HDR ToneMapping %d.", pRenderData->bHdr3DLut);
+    pRenderData->bHdr3DLut |= (pSrc->p3DLutParams != nullptr);
+    VPHAL_RENDER_NORMALMESSAGE("Enable 3DLut for HDR ToneMapping %d or 3DLUT filter %d.", bToneMapping, (pSrc->p3DLutParams != nullptr));
+    MT_LOG1(MT_VP_HAL_RENDER_VE, MT_NORMAL, MT_VP_RENDERDATA_HDR3DLUT, pRenderData->bHdr3DLut);
 
     VPHAL_VEBOX_STATE::VeboxSetRenderingFlags(pSrc, pRenderTarget);
 
@@ -3028,41 +3124,44 @@ VPHAL_VEBOX_STATE_G12_BASE::VPHAL_VEBOX_STATE_G12_BASE(
     pKernelParamTable = (PRENDERHAL_KERNEL_PARAM)g_Vebox_KernelParam_g12;
     iNumFFDISurfaces  = 2;  // PE on: 4 used. PE off: 2 used
 
+#if defined(ENABLE_KERNELS) && !defined(_FULL_OPEN_SOURCE)
+    m_hdr3DLutKernelBinary     = (uint32_t *)IGVP3DLUT_GENERATION_G12_TGLLP;
+    m_hdr3DLutKernelBinarySize = IGVP3DLUT_GENERATION_G12_TGLLP_SIZE;
+#endif
 }
 
 MOS_STATUS VPHAL_VEBOX_STATE_G12_BASE::Initialize(
     const VphalSettings         *pSettings,
     Kdll_State                  *pKernelDllState)
 {
-    MOS_STATUS                          eStatus;
-    MOS_USER_FEATURE_VALUE_DATA         UserFeatureData;
+    MOS_STATUS eStatus   = MOS_STATUS_SUCCESS;
     PVPHAL_VEBOX_STATE_G12_BASE         pVeboxState = this;
+    bool       enableMMC   = false;
 
-    eStatus      = MOS_STATUS_SUCCESS;
     VPHAL_VEBOX_STATE::Initialize(pSettings, pKernelDllState);
 
     // Read user feature key for MMC enable
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    UserFeatureData.i32DataFlag = MOS_USER_FEATURE_VALUE_DATA_FLAG_CUSTOM_DEFAULT_VALUE_TYPE;
-#if(LINUX)
-    UserFeatureData.bData       = !MEDIA_IS_WA(pVeboxState->m_pWaTable, WaDisableVPMmc); // enable MMC by default
+#if (LINUX) && (!WDDM_LINUX)
+    enableMMC       = !MEDIA_IS_WA(pVeboxState->m_pWaTable, WaDisableVPMmc); // enable MMC by default
 #else
-    UserFeatureData.bData = true;
+    enableMMC         = true;
 #endif
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_ENABLE_MMC_ID,
-        &UserFeatureData,
-        m_pOsInterface->pOsContext));
+    ReadUserSetting(
+        m_userSettingPtr,
+        enableMMC,
+        __VPHAL_ENABLE_MMC,
+        MediaUserSetting::Group::Sequence,
+        enableMMC,
+        true);
 
     // Set Vebox MMC enable
-    pVeboxState->bEnableMMC = UserFeatureData.bData && MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrE2ECompression);
+    pVeboxState->bEnableMMC = enableMMC && MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrE2ECompression);
 
     // Set SFC MMC enable
     if (MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrSFCPipe) &&
         m_sfcPipeState)
     {
-        m_sfcPipeState->SetSfcOutputMmcStatus(UserFeatureData.bData && MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrE2ECompression));
+        m_sfcPipeState->SetSfcOutputMmcStatus(enableMMC && MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrE2ECompression));
     }
 
     return eStatus;

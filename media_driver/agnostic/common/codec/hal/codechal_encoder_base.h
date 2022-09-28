@@ -128,12 +128,10 @@
 #define CODECHAL_ENCODE_RECYCLED_BUFFER_NUM             6
 
 // Encode Sizes
-#define CODECHAL_ENCODE_STATUS_NUM                      512
 #define CODECHAL_ENCODE_VME_BBUF_NUM                    2
 #define CODECHAL_ENCODE_MIN_SCALED_SURFACE_SIZE         48
 #define CODECHAL_ENCODE_BRC_PAK_STATISTICS_SIZE         64
 #define CODECHAL_ENCODE_MAX_NUM_MAD_BUFFERS             CODEC_MAX_NUM_REF_FIELD
-#define CODECHAL_ENCODE_SLICESIZE_BUF_SIZE              (4960 * sizeof(uint16_t))
 #define CODECHAL_VDENC_BRC_NUM_OF_PASSES                2
 #define CODECHAL_VDENC_BRC_NUM_OF_PASSES_FOR_TILE_REPLAY 22
 #define CODECHAL_DP_MAX_NUM_BRC_PASSES                  4
@@ -147,29 +145,12 @@
 #define CODECHAL_ENCODE_FIELD_NUM_MAX_VME_L0_REF        4 // multiref - G7.5+
 #define CODECHAL_ENCODE_FIELD_NUM_MAX_VME_L1_REF        1 // multiref - G7.5+
 #define CODECHAL_LPLA_NUM_OF_PASSES                     2
+#define CODECHAL_VP9_MB_CODE_SIZE                       204
 
 // BRC
-#define CODECHAL_ENCODE_BRC_KBPS                        1000     // 1000bps for disk storage, aligned with industry usage
-#define CODECHAL_ENCODE_SCENE_CHANGE_DETECTED_MASK      0xffff
-
-typedef enum _CODECHAL_ENCODE_FUNCTION_ID
-{
-    CODECHAL_ENCODE_ENC_ID           = 0x100,
-    CODECHAL_ENCODE_PAK_ID           = 0x101,
-    CODECHAL_ENCODE_ENC_PAK_ID       = 0x102,
-    CODECHAL_ENCODE_VPP_ID           = 0x103,
-    CODECHAL_ENCODE_FORMAT_COUNT_ID  = 0x104,
-    CODECHAL_ENCODE_FORMATS_ID       = 0x105,
-    CODECHAL_ENCODE_ENC_CTRL_CAPS_ID = 0x106,
-    CODECHAL_ENCODE_ENC_CTRL_GET_ID  = 0x107,
-    CODECHAL_ENCODE_ENC_CTRL_SET_ID  = 0x108,
-    CODECHAL_ENCODE_MBDATA_LAYOUT_ID = 0x109,
-    CODECHAL_ENCODE_FEI_PRE_ENC_ID   = 0x10A,
-    CODECHAL_ENCODE_FEI_ENC_ID       = 0x10B,
-    CODECHAL_ENCODE_FEI_PAK_ID       = 0x10C,
-    CODECHAL_ENCODE_FEI_ENC_PAK_ID   = 0x10D,
-    CODECHAL_ENCODE_QUERY_STATUS_ID  = 0x121
-} CODECHAL_ENCODE_FUNCTION_ID;
+#define CODECHAL_ENCODE_BRC_KBPS                        1000  // 1000bps for disk storage, aligned with industry usage
+#define CODECHAL_ENCODE_MIN_BITS_PER_PIXEL              12  // 8b 420
+#define CODECHAL_ENCODE_MAX_BITSTREAM_COMPRESSION       700
 
 typedef enum _CODECHAL_ENCODE_BRC_KERNEL_STATE_IDX
 {
@@ -256,30 +237,6 @@ enum BrcUpdateFlag
     brcUpdateAutoPbFrameSize = (0x01 << 3),
     brcUpdateIsActualQp      = (0x01 << 6),
     brcUpdateIsReference     = (0x01 << 7)
-};
-
-//!
-//! \enum   TrellisSetting
-//! \brief  Indicate the different Trellis Settings
-//!
-enum TrellisSetting
-{
-    trellisInternal = 0,
-    trellisDisabled = 1,
-    trellisEnabledI = 2,
-    trellisEnabledP = 4,
-    trellisEnabledB = 8
-};
-
-//!
-//! \enum   MbBrcSetting
-//! \brief  Indicate the MBBRC settings
-//!
-enum MbBrcSetting
-{
-    mbBrcInternal = 0,
-    mbBrcEnabled  = 1,
-    mbBrcDisabled = 2,
 };
 
 // User Feature Key Report Writeout
@@ -693,35 +650,6 @@ struct SearchPathDelta
 };
 
 //!
-//! \struct    HwCounter
-//! \brief     Hardware counter
-//!
-struct HwCounter
-{
-    uint64_t IV;         // Big-Endian IV
-    uint64_t Count;      // Big-Endian Block Count
-};
-
-//!
-//! \struct PerfTagSetting
-//! \brief  Setting of performance tags
-//!
-struct PerfTagSetting
-{
-    union
-    {
-        struct
-        {
-            uint16_t    PictureCodingType   : 2;
-            uint16_t    CallType            : 6;
-            uint16_t    Mode                : 4;
-            uint16_t                        : 4;
-        };
-        uint16_t        Value;
-    };
-};
-
-//!
 //! \struct SendKernelCmdsParams
 //! \brief  Struct of send kernel commands parameters
 //!
@@ -838,26 +766,164 @@ struct CODECHAL_ENCODE_BUFFER
 using PCODECHAL_ENCODE_BUFFER = CODECHAL_ENCODE_BUFFER*;
 
 //!
-//! \struct CodechalTileInfo
-//! \brief Tile info report to application
-//!
-struct CodechalTileInfo
-{
-    uint16_t    TileRowNum;
-    uint16_t    TileColNum;
-    uint32_t    TileBitStreamOffset;
-    uint32_t    TileSizeInBytes;
-
-    uint32_t    reserved;
-    HwCounter   HWCounterValue;
-};
-
-//!
 //! \struct EncodeStatusReport
 //! \brief  Encode status report structure
 //!
 struct EncodeStatusReport
 {
+    enum BLOCK_SIZE
+    {
+        BLOCK_4X4   = 0,
+        BLOCK_16X16 = 1,
+    };
+
+    struct FRAME_STATS_INFO
+    {
+        float    PSNRLuma;
+        float    PSNRCb;
+        float    PSNRCr;
+        uint64_t SADLuma;
+        float    Qp;
+
+        union
+        {
+            uint32_t NumMB;
+            uint32_t NumCTU;
+        };
+
+        BLOCK_SIZE BlockSize;
+        uint32_t   NumIntraBlock;
+        uint32_t   NumInterBlock;
+        uint32_t   NumSkippedBlock;
+        uint32_t   reserved[8];
+    };
+
+    struct CTUHeader
+    {
+        union
+        {
+            struct
+            {
+                uint32_t CUcountminus1 : 6;
+                uint32_t MaxDepth : 2;
+                uint32_t reserved : 24;
+            };
+            uint32_t DW0;
+        };
+        uint16_t CurrXAddr;
+        uint16_t CurrYAddr;
+        uint32_t reserved1;
+    };
+
+    struct Int16Pair
+    {
+        int16_t x;
+        int16_t y;
+    };
+
+    struct CUInfo
+    {
+        union
+        {
+            struct
+            {
+                uint32_t CU_Size : 2;
+                uint32_t CU_pred_mode : 1;
+                uint32_t CU_part_mode : 3;
+                uint32_t InterPred_IDC_MV0 : 2;
+                uint32_t InterPred_IDC_MV1 : 2;
+                uint32_t LumaIntraMode : 6;
+                uint32_t ChromaIntraMode : 3;
+                uint32_t reserved : 13;
+            };
+            uint32_t DW0;
+        };
+
+        union
+        {
+            struct
+            {
+                uint32_t LumaIntraMode4x4_1 : 6;
+                uint32_t LumaIntraMode4x4_2 : 6;
+                uint32_t LumaIntraMode4x4_3 : 6;
+                uint32_t reserved1 : 14;
+            };
+            uint32_t DW1;
+        };
+
+        int8_t   QP;
+        uint8_t  reserved2[3];
+        uint32_t SAD;
+
+        Int16Pair MV[2][2];
+
+        union
+        {
+            struct
+            {
+                uint32_t L0_MV0_RefID : 4;
+                uint32_t L0_MV1_RefID : 4;
+                uint32_t L1_MV0_RefID : 4;
+                uint32_t L1_MV1_RefID : 4;
+                uint32_t reserved3 : 16;
+            };
+            uint32_t DW8;
+        };
+
+        uint32_t reserved4[10];
+    };
+
+    struct CTUInfo
+    {
+        CTUHeader CtuHeader;
+        CUInfo    CuInfo[64];
+        uint32_t  reserved;
+    };
+
+    struct MBInfo
+    {
+        union
+        {
+            struct
+            {
+                uint32_t MBType : 5;
+                uint32_t InterMBMode : 2;
+                uint32_t IntraMBMode : 2;
+                uint32_t IntraMBFlag : 1;
+                uint32_t SubMBShapes : 8;
+                uint32_t SubMBShapeMode : 8;
+                uint32_t ChromaIntraPredMode : 2;
+                uint32_t reserved : 4;
+            };
+            uint32_t DW0;
+        };
+
+        uint32_t SAD;
+        int8_t   Qp;
+        uint8_t  reserved1[3];
+
+        uint16_t LumaIntraMode[4];
+
+        uint32_t reserved2;
+    };
+
+    struct BLOCK_STATS_INFO
+    {
+        union
+        {
+            uint32_t NumMB;
+            uint32_t NumCTU;
+        };
+
+        union
+        {
+            CTUInfo *HEVCCTUArray;
+            MBInfo  *AVCMBArray;
+        };
+
+        uint32_t reserved[8];
+    };
+
     CODECHAL_STATUS                 CodecStatus;            //!< Status for the picture associated with this status report
     uint32_t                        StatusReportNumber;     //!< Status report number associated with the picture in this status report provided in CodechalEncoderState::Execute()
     CODEC_PICTURE                   CurrOriginalPic;        //!< Uncompressed frame information for the picture associated with this status report
@@ -930,6 +996,9 @@ struct EncodeStatusReport
     uint32_t                        StreamId;
 
     LookaheadReport*                pLookaheadStatus;       //!< Pointer to the lookahead status buffer. Valid in lookahead pass only.
+
+    FRAME_STATS_INFO *pFrmStatsInfo;
+    BLOCK_STATS_INFO *pBlkStatsInfo;
 };
 
 //!
@@ -983,6 +1052,7 @@ struct EncodeStatus
     uint32_t                        dwSceneChangedFlag;     //!< The flag indicate if the scene is changed
     uint64_t                        sumSquareError[3];      //!< The list of sum square error
     EncodeStatusSliceReport         sliceReport;
+    uint32_t                        HuCStatus2Reg;          //!< Register value saving HuC Status2
 };
 
 //!
@@ -1015,6 +1085,7 @@ struct EncodeStatusBuffer
     uint32_t                                dwLookaheadStatusOffset;        //!> The offset of lookahead status
     uint32_t                                dwSize;                         //!> Size of status buffer
     uint32_t                                dwReportSize;                   //!> Size of report
+    uint32_t                                dwHuCStatus2RegOffset;          //!> The offset of HuC status2 register
 };
 
 //!
@@ -1062,15 +1133,6 @@ struct CodechalEncodeIdOffsetParams
 };
 
 //!
-//! \struct VdencBrcPakMmio
-//! \brief  MMIO of BRC and PAK
-//!
-struct VdencBrcPakMmio
-{
-    uint32_t                dwReEncode[4];
-};
-
-//!
 //! \struct VdencHucErrorStatus
 //! \brief  Huc Error Flags
 //!
@@ -1088,50 +1150,6 @@ enum EncodeMode
     encodeNormalMode = 0,
     encodePerformanceMode = 1,
     encodeQualityMode = 2
-};
-
-enum
-{
-    CODECHAL_ENCODE_PERFTAG_CALL_MBENC_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBENC_PHASE1_KERNEL = CODECHAL_ENCODE_PERFTAG_CALL_MBENC_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBENC_PHASE2_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_SCALING_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_INTRA_DIST,
-    CODECHAL_ENCODE_PERFTAG_CALL_ME_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_BRC_INIT_RESET,
-    CODECHAL_ENCODE_PERFTAG_CALL_BRC_UPDATE,
-    CODECHAL_ENCODE_PERFTAG_CALL_BRC_COPY,
-    CODECHAL_ENCODE_PERFTAG_CALL_PAK_ENGINE,
-    CODECHAL_ENCODE_PERFTAG_CALL_PAK_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_PAK_PHASE1_KERNEL = CODECHAL_ENCODE_PERFTAG_CALL_PAK_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_PAK_PHASE2_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_UPSCALING,
-    CODECHAL_ENCODE_PERFTAG_CALL_DEBLOCKING,
-    CODECHAL_ENCODE_PERFTAG_CALL_WP_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_32X32_PU_MD,
-    CODECHAL_ENCODE_PERFTAG_CALL_32X32_B_IC,
-    CODECHAL_ENCODE_PERFTAG_CALL_16X16_PU_MD,
-    CODECHAL_ENCODE_PERFTAG_CALL_16X16_SAD,
-    CODECHAL_ENCODE_PERFTAG_CALL_8X8_PU,
-    CODECHAL_ENCODE_PERFTAG_CALL_8X8_FMODE,
-    CODECHAL_ENCODE_PERFTAG_CALL_BRC_UPDATE_LCU,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBENC_I_32x32,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBENC_I_16x16,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBENC_P,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBENC_TX,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBPAK_RECON_LUMA,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBPAK_RECON_CHROMA,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBPAK_RECON_LUMA_32x32,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBPAK_RECON_INTRA_LUMA,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBPAK_RECON_INTRA_CHROMA,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBPAK_DEBLOCK_MASK,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBPAK_DEBLOCK_LUMA,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBPAK_DEBLOCK_CHROMA,
-    CODECHAL_ENCODE_PERFTAG_CALL_MBPAK_MC,
-    CODECHAL_ENCODE_PERFTAG_CALL_PREPROC_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_DS_CONVERSION_KERNEL,
-    CODECHAL_ENCODE_PERFTAG_CALL_SCOREBOARD,
-    CODECHAL_ENCODE_PERFTAG_CALL_SFD_KERNEL
 };
 
 class CodechalEncodeWP;
@@ -1469,7 +1487,7 @@ public:
     bool                            m_statusQueryReportingEnabled = false;                            //!< Flag to indicate if we support eStatus query reporting on current Platform
     EncodeStatusBuffer              m_encodeStatusBuf = {};                         //!< Stores all the status_query related data for PAK engine
     EncodeStatusBuffer              m_encodeStatusBufRcs = {};                      //!< Stores all the status_query related data for render ring (RCS)
-    MHW_VDBOX_IMAGE_STATUS_CONTROL  m_imgStatusControlBuffer;                       //!< Stores image eStatus control data
+    MHW_VDBOX_IMAGE_STATUS_CONTROL  m_imgStatusControlBuffer = {};                  //!< Stores image eStatus control data
     uint32_t                        m_statusReportFeedbackNumber = 0;               //!< Status report feed back number
     bool                            m_frameTrackingEnabled = false;                 //!< Flag to indicate if we enable KMD frame tracking
     uint32_t                        m_numberTilesInFrame = 0;                       //!< Track number of tiles per frame
@@ -1492,7 +1510,8 @@ public:
     bool                            m_forceSinglePakPass = false;                   //!< Flag to enable forcing single pak pass
     bool                            m_useCmScalingKernel = false;                   //!< Flag to use cm scaling kernel
     bool                            m_useMwWlkrForAsmScalingKernel = false;         //!< Use media walker for ASM scaling kernel flag
-    bool                            m_combinedDownScaleAndDepthConversion = false;   //!< Combied downscale and depth conversion
+    bool                            m_combinedDownScaleAndDepthConversion = false;  //!< Combied downscale and depth conversion
+    bool                            m_bRenderOcaEnabled = false;                    //!< Should encoder support OCA for RCS
     uint32_t                        m_brcPakStatisticsSize = 0;                     //!< Bitrate control PAK statistics size
     uint32_t                        m_brcHistoryBufferSize = 0;                     //!< Bitrate control history buffer size
     uint32_t                        m_mbencBrcBufferSize = 0;                       //!< Mbenc bitrate control buffer size
@@ -1743,6 +1762,8 @@ public:
     PMOS_RESOURCE                   presMbConstSurface = nullptr;
     PMOS_RESOURCE                   presVMEOutSurface = nullptr;
 
+    MOS_RESOURCE                    m_predicationBuffer = {};     //! \brief Internal buffer for predication
+
 #if (_DEBUG || _RELEASE_INTERNAL)
     bool m_mmcUserFeatureUpdated;  //!< indicate if the user feature is updated with MMC state
 #endif
@@ -1962,6 +1983,29 @@ public:
         PMOS_COMMAND_BUFFER cmdBuffer,
         bool frameTrackingRequested,
         MHW_MI_MMIOREGISTERS* mmioRegister = nullptr);
+
+    //!
+    //! \brief  Inserts predication command for a command buffer
+    //! \param  [in] cmdBuffer
+    //!         Command buffer
+    //! \return MOS_STATUS
+    //!         MOS_STATUS_SUCCESS if success, else fail reason
+    //!
+    MOS_STATUS SendPredicationCommand(
+        PMOS_COMMAND_BUFFER cmdBuffer);
+
+    //!
+    //! \brief  Inserts marker commands for a command buffer
+    //! \param  [in] cmdBuffer
+    //!         Command buffer
+    //! \param  [in] isRender
+    //!         Whether render engine workload or not
+    //! \return MOS_STATUS
+    //!         MOS_STATUS_SUCCESS if success, else fail reason
+    //!
+    MOS_STATUS SendMarkerCommand(
+        PMOS_COMMAND_BUFFER cmdBuffer,
+        bool isRender);
 
     //!
     //! \brief  Calculate Command Buffer Size
@@ -2433,6 +2477,12 @@ public:
         PMOS_RESOURCE pHwLayoutMetaData,
         PMOS_RESOURCE pResolvedLayoutMetadata) override;
 
+    MOS_STATUS ReportErrorFlag(
+        PMOS_RESOURCE pMetadataBuffer,
+        uint32_t      size,
+        uint32_t      offset,
+        uint32_t      flag) override;
+
     virtual MOS_STATUS PrepareHWMetaData(
         PMOS_RESOURCE           presMetadataBuffer,
         PMOS_RESOURCE           presLcuBaseAddressBuffer,
@@ -2440,6 +2490,17 @@ public:
     {
         return MOS_STATUS_SUCCESS;
     }
+
+    //!
+    //! \brief    Add store HUC_STATUS2 register
+    //!
+    //! \param    [in] cmdBuffer
+    //!           Pointer to the command buffer 
+    //!
+    //! \return   MOS_STATUS
+    //!           MOS_STATUS_SUCCESS if success, else fail reason
+    //!
+    MOS_STATUS StoreHuCStatus2Report(PMOS_COMMAND_BUFFER cmdBuffer);
 
 #if USE_CODECHAL_DEBUG_TOOL
     virtual MOS_STATUS DumpMbEncPakOutput(PCODEC_REF_LIST currRefList, CodechalDebugInterface* debugInterface);
@@ -2468,6 +2529,30 @@ public:
         uint32_t                    offset,
         uint32_t                    value,
         bool                        bAdd);
+
+    //!
+    //! \brief  Set a 16 bit value to specified gfx memory dword
+    //!
+    //! \param  [in] cmdBuffer
+    //!         command buffer
+    //! \param  [in] presStoreBuffer
+    //!         buffer to modify
+    //! \param  [in] offset
+    //!         member offset in the buffer
+    //! \param  [in] value
+    //!         value to set
+    //! \param  [in] bSecond
+    //!         second or first word in dword
+    //!
+    //! \return MOS_STATUS
+    //!         MOS_STATUS_SUCCESS if success, else fail reason
+    //!
+    MOS_STATUS SetBufferWithIMMValueU16(
+        PMOS_COMMAND_BUFFER cmdBuffer,
+        PMOS_RESOURCE       presStoreBuffer,
+        uint32_t            offset,
+        uint32_t            value,
+        bool                bSecond);
 
     bool          m_enableFakeHrdSize   = false;
     int32_t       m_fakeIFrameHrdSize   = 0;
@@ -2545,12 +2630,4 @@ static void PutBits(BSBuffer *bsbuffer, uint32_t code, uint32_t length)
     }
 }
 
-template<typename ValueType>
-static ValueType SwapEndianness(ValueType value)
-{
-    uint8_t*    startLocation = reinterpret_cast<uint8_t*>(&value);
-    uint8_t*    endLocation = startLocation + sizeof(ValueType);
-    std::reverse(startLocation, endLocation);
-    return value;
-}
 #endif  // __CODECHAL_ENCODER_BASE_H__

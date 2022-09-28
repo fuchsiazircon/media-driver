@@ -135,12 +135,12 @@ public:
     Kdll_State                  *pKernelDllState;
 
     // Compositing Kernel buffer and size
-    const void                  *pcKernelBin;
-    uint32_t                    dwKernelBinSize;
+    const void                  *pcKernelBin    = nullptr;
+    uint32_t                    dwKernelBinSize = 0;
 
     // CM Compositing Kernel patch file buffer and size
-    const void                  *pcFcPatchBin;
-    uint32_t                    dwFcPatchBinSize;
+    const void                  *pcFcPatchBin   = nullptr;
+    uint32_t                    dwFcPatchBinSize = 0;
 
     // Surface dumper fields (counter and specification)
     uint32_t                    uiFrameCounter;
@@ -161,11 +161,14 @@ public:
     VPHAL_SURFACE               IntermediateSurface = {};
     PVPHAL_HDR_STATE            pHdrState;
 
+    // Perf Optimize for ClearVideoView DDI
+    bool m_clearVideoViewMode = false;
+
 protected:
     // Renderer private data
-    PRENDERHAL_INTERFACE        m_pRenderHal;
+    PRENDERHAL_INTERFACE_LEGACY m_pRenderHal;
     PMOS_INTERFACE              m_pOsInterface;
-
+    MediaUserSettingSharedPtr   m_userSettingPtr = nullptr;   //!< usersettingInstance
     // Auxiliary
     MEDIA_FEATURE_TABLE           *m_pSkuTable;
     MEDIA_WA_TABLE              *m_pWaTable;

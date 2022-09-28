@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017-2020, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -30,10 +30,6 @@
 
 #include "mhw_vebox.h"
 
-#define HDR_OETF_1DLUT_POINT_NUMBER                  256
-#define MHW_FORWARD_GAMMA_SEGMENT_CONTROL_POINT      1024
-#define MHW_VEBOX_STARTING_INDEX                     0
-
 template <class TVeboxCmds>
 class MhwVeboxInterfaceGeneric : public MhwVeboxInterface
 {
@@ -58,6 +54,7 @@ public:
     MOS_STATUS AddVeboxVertexTable(
         MHW_CSPACE           ColorSpace)
     {
+        MHW_FUNCTION_ENTER;
         PMHW_VEBOX_HEAP         pVeboxHeap;
         uint32_t                uiOffset;
         uint32_t                uSize;
@@ -94,11 +91,15 @@ public:
         PMOS_COMMAND_BUFFER                     pCmdBuffer,
         PMHW_VEBOX_SURFACE_STATE_CMD_PARAMS     pVeboxSurfaceStateCmdParams)
     {
+        MHW_FUNCTION_ENTER;
         MOS_STATUS eStatus;
         bool       bOutputValid;
 
         typename TVeboxCmds::VEBOX_SURFACE_STATE_CMD cmd1, cmd2;
 
+        MEDIA_FEATURE_TABLE    *pSkuTable = nullptr;
+        pSkuTable = m_osInterface->pfnGetSkuTable(m_osInterface);
+        MHW_CHK_NULL(pSkuTable);
         MHW_CHK_NULL(pCmdBuffer);
         MHW_CHK_NULL(pVeboxSurfaceStateCmdParams);
 
@@ -113,6 +114,13 @@ public:
             &cmd1,
             false,
             pVeboxSurfaceStateCmdParams->bDIEnable);
+
+        if (pVeboxSurfaceStateCmdParams->b3DlutEnable && MEDIA_IS_SKU(pSkuTable, FtrHeight8AlignVE3DLUTDualPipe))
+        {
+            cmd1.DW2.Height = MOS_ALIGN_CEIL((cmd1.DW2.Height + 1), 8) - 1;
+            MHW_NORMALMESSAGE("Align Input Height as 8x due to 3DlutEnable");
+        }
+
         Mos_AddCommand(pCmdBuffer, &cmd1, cmd1.byteSize);
         MHW_NORMALMESSAGE("Vebox input Height: %d, Width: %d;", cmd1.DW2.Height, cmd1.DW2.Width);
 
@@ -131,6 +139,12 @@ public:
             if (pVeboxSurfaceStateCmdParams->SurfInput.Format == pVeboxSurfaceStateCmdParams->SurfOutput.Format)
             {
                 cmd2.DW3.SurfaceFormat = cmd1.DW3.SurfaceFormat;
+            }
+
+            if (pVeboxSurfaceStateCmdParams->b3DlutEnable && MEDIA_IS_SKU(pSkuTable, FtrHeight8AlignVE3DLUTDualPipe))
+            {
+                cmd2.DW2.Height = MOS_ALIGN_CEIL((cmd2.DW2.Height + 1), 8) - 1;
+                MHW_NORMALMESSAGE("Align Output Height as 8x due to 3DlutEnable");
             }
 
             Mos_AddCommand(pCmdBuffer, &cmd2, cmd2.byteSize);
@@ -181,6 +195,7 @@ protected:
         typename TVeboxCmds::VEBOX_STD_STE_STATE_CMD     *pVeboxStdSteState,
         PMHW_COLORPIPE_PARAMS                            pColorPipeParams)
     {
+        MHW_FUNCTION_ENTER;
         MOS_STATUS eStatus = MOS_STATUS_SUCCESS;
 
         MHW_CHK_NULL(pVeboxStdSteState);
@@ -288,6 +303,7 @@ protected:
         typename TVeboxCmds::VEBOX_ALPHA_AOI_STATE_CMD   *pVeboxAlphaAoiState,
         bool                                             bEnableLACE)
     {
+        MHW_FUNCTION_ENTER;
         MHW_CHK_NULL_NO_STATUS_RETURN(pVeboxAceLaceState);
         MHW_CHK_NULL_NO_STATUS_RETURN(pVeboxAlphaAoiState);
 
@@ -322,6 +338,7 @@ protected:
         typename TVeboxCmds::VEBOX_TCC_STATE_CMD *pVeboxTccState,
         PMHW_COLORPIPE_PARAMS                    pColorPipeParams)
     {
+        MHW_FUNCTION_ENTER;
         MHW_CHK_NULL_NO_STATUS_RETURN(pVeboxTccState);
         MHW_CHK_NULL_NO_STATUS_RETURN(pColorPipeParams);
 
@@ -350,6 +367,7 @@ protected:
         typename TVeboxCmds::VEBOX_FRONT_END_CSC_STATE_CMD *pVeboxFecscState,
         PMHW_VEBOX_IECP_PARAMS                pVeboxIecpParams)
     {
+        MHW_FUNCTION_ENTER;
         PMHW_CAPPIPE_PARAMS pCapPipeParams = nullptr;
 
         MHW_CHK_NULL_NO_STATUS_RETURN(pVeboxFecscState);
@@ -410,6 +428,28 @@ protected:
                 ((uint32_t)pCapPipeParams->FECSCParams.PostOffset[1]),
                 ((uint32_t)pCapPipeParams->FECSCParams.PostOffset[2]));
         }
+        else if (pVeboxIecpParams->bFeCSCEnable)
+        {
+            // Coeff is S2.16, so multiply the floating value by 65536
+            SET_COEFS(
+                ((uint32_t)(pVeboxIecpParams->pfFeCscCoeff[0] * 65536)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscCoeff[1] * 65536)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscCoeff[2] * 65536)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscCoeff[3] * 65536)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscCoeff[4] * 65536)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscCoeff[5] * 65536)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscCoeff[6] * 65536)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscCoeff[7] * 65536)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscCoeff[8] * 65536)));
+            SET_INPUT_OFFSETS(
+                ((uint32_t)(pVeboxIecpParams->pfFeCscInOffset[0] * 128.0F)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscInOffset[1] * 128.0F)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscInOffset[2] * 128.0F)));
+            SET_OUTPUT_OFFSETS(
+                ((uint32_t)(pVeboxIecpParams->pfFeCscOutOffset[0] * 128.0F)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscOutOffset[1] * 128.0F)),
+                ((uint32_t)(pVeboxIecpParams->pfFeCscOutOffset[2] * 128.0F)));
+        }
         else if (pVeboxIecpParams->ColorSpace == MHW_CSpace_BT601)
         {
             SET_COEFS(16843, 33030, 6423, MOS_BITFIELD_VALUE((uint32_t)-9698, 19), MOS_BITFIELD_VALUE((uint32_t)-19070, 19), 28770, 28770, MOS_BITFIELD_VALUE((uint32_t)-24116, 19), MOS_BITFIELD_VALUE((uint32_t)-4652, 19));
@@ -456,6 +496,7 @@ protected:
         PMHW_CAPPIPE_PARAMS                        pCapPipeParams,
         const unsigned int                         uCoeffValue)
     {
+        MHW_FUNCTION_ENTER;
         typename TVeboxCmds::VEBOX_CCM_STATE_CMD *pCcm = nullptr;
 
         MHW_CHK_NULL_NO_STATUS_RETURN(pVeboxIecpState);
@@ -502,6 +543,7 @@ protected:
         typename TVeboxCmds::VEBOX_PROCAMP_STATE_CMD *pVeboxProcampState,
         PMHW_PROCAMP_PARAMS                           pProcAmpParams)
     {
+        MHW_FUNCTION_ENTER;
         MHW_CHK_NULL_NO_STATUS_RETURN(pVeboxProcampState);
         MHW_CHK_NULL_NO_STATUS_RETURN(pProcAmpParams);
 
@@ -523,6 +565,7 @@ protected:
         PMHW_VEBOX_IECP_PARAMS                    pVeboxIecpParams,
         typename TVeboxCmds::VEBOX_IECP_STATE_CMD *pVeboxIecpState)
     {
+        MHW_FUNCTION_ENTER;
         PMHW_ACE_PARAMS             pAceParams;
         PMHW_VEBOX_HEAP             pVeboxHeap;
         int32_t                     uiOffset;
@@ -575,6 +618,7 @@ protected:
     void AddVeboxCapPipeState(
         PMHW_CAPPIPE_PARAMS pCapPipeParams)
     {
+        MHW_FUNCTION_ENTER;
         typename TVeboxCmds::VEBOX_CAPTURE_PIPE_STATE_CMD *pVeboxCapPipeState, CapPipCmd;
 
         PMHW_VEBOX_HEAP pVeboxHeap;

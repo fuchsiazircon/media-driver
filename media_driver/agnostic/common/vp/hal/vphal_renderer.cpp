@@ -994,8 +994,8 @@ void VphalRenderer::UpdateReport(
 
     if (pRenderPassData->pPrimarySurface && pRenderPassData->pPrimarySurface->bCompressible)
     {
-        m_reporting->PrimaryCompressible = true;
-        m_reporting->PrimaryCompressMode = (uint8_t)(pRenderPassData->pPrimarySurface->CompressionMode);
+        m_reporting->GetFeatures().primaryCompressible = true;
+        m_reporting->GetFeatures().primaryCompressMode = (uint8_t)(pRenderPassData->pPrimarySurface->CompressionMode);
     }
 
     if (pRenderParams->pTarget[0]->bCompressible)
@@ -1003,8 +1003,8 @@ void VphalRenderer::UpdateReport(
         MOS_ZeroMemory(&Info, sizeof(VPHAL_GET_SURFACE_INFO));
 
         VpHal_GetSurfaceInfo(m_pOsInterface, &Info, pRenderParams->pTarget[0]);
-        m_reporting->RTCompressible = true;
-        m_reporting->RTCompressMode = (uint8_t)(pRenderParams->pTarget[0]->CompressionMode);
+        m_reporting->GetFeatures().rtCompressible = true;
+        m_reporting->GetFeatures().rtCompressMode = (uint8_t)(pRenderParams->pTarget[0]->CompressionMode);
     }
 }
 
@@ -1131,6 +1131,7 @@ MOS_STATUS VphalRenderer::Render(
     RenderParams = *pcRenderParams;
 
     VPHAL_DBG_PARAMETERS_DUMPPER_DUMP_XML(&RenderParams);
+    VPHAL_DBG_OCA_DUMPER_SET_RENDER_PARAM(pRenderHal, &RenderParams);
 
     // Get resource information for render target
     MOS_ZeroMemory(&Info, sizeof(VPHAL_GET_SURFACE_INFO));
@@ -1233,7 +1234,7 @@ MOS_STATUS VphalRenderer::UpdateRenderGpuContext(MOS_GPU_CONTEXT currentGpuConte
     PVPHAL_VEBOX_STATE      pVeboxState = nullptr;
     int                     i           = 0;
 
-    if (MEDIA_IS_SKU(m_pSkuTable, FtrRAMode) &&
+    if ((MEDIA_IS_SKU(m_pSkuTable, FtrRAMode) || MEDIA_IS_SKU(m_pSkuTable, FtrProtectedEnableBitRequired)) &&
         m_pOsInterface->osCpInterface->IsCpEnabled() &&
         (m_pOsInterface->osCpInterface->IsHMEnabled() || m_pOsInterface->osCpInterface->IsSMEnabled()))
     {
@@ -1248,7 +1249,8 @@ MOS_STATUS VphalRenderer::UpdateRenderGpuContext(MOS_GPU_CONTEXT currentGpuConte
             renderGpuContext = MOS_GPU_CONTEXT_RENDER_RA;
             renderGpuNode    = MOS_GPU_NODE_3D;
         }
-        createOption.RAMode = 1;
+        createOption.RAMode = MEDIA_IS_SKU(m_pSkuTable, FtrRAMode);
+        createOption.ProtectMode = MEDIA_IS_SKU(m_pSkuTable, FtrProtectedEnableBitRequired);
     }
     else
     {
@@ -1264,6 +1266,7 @@ MOS_STATUS VphalRenderer::UpdateRenderGpuContext(MOS_GPU_CONTEXT currentGpuConte
             renderGpuNode    = MOS_GPU_NODE_3D;
         }
         createOption.RAMode = 0;
+        createOption.ProtectMode = 0;
     }
 
     // no gpucontext will be created if the gpu context has been created before.
@@ -1384,6 +1387,7 @@ MOS_STATUS VphalRenderer::Initialize(
     //---------------------------------------
     m_isApoEnabled     = isApoEnabled;
     m_renderGpuContext = m_pOsInterface->pfnGetGpuContext(m_pOsInterface);
+    m_clearVideoViewMode = pSettings->clearVideoViewMode;
 
     Align16State.pPerfData   = &PerfData;
     Fast1toNState.pPerfData  = &PerfData;
@@ -1393,6 +1397,14 @@ MOS_STATUS VphalRenderer::Initialize(
     // We MUST NOT create a writable global memory since it can cause issues
     // in multi-device cases (multiple threads operating on the memory)
     // NOTE: KDLL will release the allocated memory.
+    // NOTE: Need to check kernel binary pointer and bin size firstly,
+    // Because calling malloc(0) will usually returns a valid pointer, and any usage of this pointer excluding free memory is undefined in C/C++.
+    if(pcKernelBin == nullptr || dwKernelBinSize == 0)
+    {
+        eStatus = MOS_STATUS_NULL_POINTER;
+        VPHAL_RENDER_ASSERTMESSAGE("Could not allocate KDLL state with no kernel binary");
+        goto finish;
+    }
     pKernelBin = MOS_AllocMemory(dwKernelBinSize);
     VPHAL_RENDER_CHK_NULL(pKernelBin);
     MOS_SecureMemcpy(pKernelBin,
@@ -1420,6 +1432,7 @@ MOS_STATUS VphalRenderer::Initialize(
                                             m_modifyKdllFunctionPointers);
     if (!pKernelDllState)
     {
+        eStatus = MOS_STATUS_NULL_POINTER;
         VPHAL_RENDER_ASSERTMESSAGE("Failed to allocate KDLL state.");
         goto finish;
     }
@@ -1444,39 +1457,42 @@ MOS_STATUS VphalRenderer::Initialize(
         }
     }
 
-    VeboxExecState[0].Mode               = VEBOX_EXEC_MODE_0;
-    VeboxExecState[0].bDIOutputPair01    = true;
-    VeboxExecState[0].bSpeculativeCopy   = false;
-    VeboxExecState[0].bEnable            = (pSettings->veboxParallelExecution == VEBOX_EXECUTION_OVERRIDE_ENABLE);
-    VeboxExecState[1]                    = VeboxExecState[0];
-
-    // Initialize VEBOX renderer
-    VPHAL_RENDER_CHK_STATUS(pRender[VPHAL_RENDER_ID_VEBOX]->Initialize(
-           pSettings,
-           pKernelDllState));
-
-    VPHAL_RENDER_CHK_STATUS(pRender[VPHAL_RENDER_ID_VEBOX2]->Initialize(
-           pSettings,
-           pKernelDllState));
-
     // Initialize Compositing renderer
     VPHAL_RENDER_CHK_STATUS(pRender[VPHAL_RENDER_ID_COMPOSITE]->Initialize(
         pSettings,
         pKernelDllState));
 
-    // Initialize 16 Alignment Interface and renderer
-    VpHal_16AlignInitInterface(&Align16State, m_pRenderHal);
-    VPHAL_RENDER_CHK_STATUS(Align16State.pfnInitialize(
-           &Align16State,
-           pSettings,
-           pKernelDllState))
+    if (!m_clearVideoViewMode)
+    {
+        VeboxExecState[0].Mode             = VEBOX_EXEC_MODE_0;
+        VeboxExecState[0].bDIOutputPair01  = true;
+        VeboxExecState[0].bSpeculativeCopy = false;
+        VeboxExecState[0].bEnable          = (pSettings->veboxParallelExecution == VEBOX_EXECUTION_OVERRIDE_ENABLE);
+        VeboxExecState[1]                  = VeboxExecState[0];
 
-    // Initialize fast 1to N Interface and render
-    VpHal_Fast1toNInitInterface(&Fast1toNState, m_pRenderHal);
-    VPHAL_RENDER_CHK_STATUS(Fast1toNState.pfnInitialize(
-           &Fast1toNState,
-           pSettings,
-           pKernelDllState))
+        // Initialize VEBOX renderer
+        VPHAL_RENDER_CHK_STATUS(pRender[VPHAL_RENDER_ID_VEBOX]->Initialize(
+            pSettings,
+            pKernelDllState));
+
+        VPHAL_RENDER_CHK_STATUS(pRender[VPHAL_RENDER_ID_VEBOX2]->Initialize(
+            pSettings,
+            pKernelDllState));
+
+        // Initialize 16 Alignment Interface and renderer
+        VpHal_16AlignInitInterface(&Align16State, m_pRenderHal);
+        VPHAL_RENDER_CHK_STATUS(Align16State.pfnInitialize(
+            &Align16State,
+            pSettings,
+            pKernelDllState))
+
+        // Initialize fast 1to N Interface and render
+        VpHal_Fast1toNInitInterface(&Fast1toNState, m_pRenderHal);
+        VPHAL_RENDER_CHK_STATUS(Fast1toNState.pfnInitialize(
+            &Fast1toNState,
+            pSettings,
+            pKernelDllState))
+    }
 
     eStatus = AllocateDebugDumper();
     if (eStatus != MOS_STATUS_SUCCESS)
@@ -1495,7 +1511,7 @@ MOS_STATUS VphalRenderer::Initialize(
     }
 
     // Initialize Hdr renderer
-    if (MEDIA_IS_SKU(m_pSkuTable, FtrHDR) && pHdrState)
+    if (MEDIA_IS_SKU(m_pSkuTable, FtrHDR) && pHdrState && !m_clearVideoViewMode)
     {
         VPHAL_RENDER_CHK_STATUS(pHdrState->pfnInitialize(
             pHdrState,
@@ -1504,7 +1520,6 @@ MOS_STATUS VphalRenderer::Initialize(
     }
 
     eStatus = MOS_STATUS_SUCCESS;
-
 finish:
     if (eStatus != MOS_STATUS_SUCCESS)
     {
@@ -1587,6 +1602,8 @@ VphalRenderer::~VphalRenderer()
 
     // Destroy vphal parameter dump
     VPHAL_DBG_PARAMETERS_DUMPPER_DESTORY(m_parameterDumper);
+
+    VPHAL_DBG_OCA_DUMPER_DESTORY(m_pRenderHal);
 
 finish:
     return;
@@ -1751,7 +1768,7 @@ VphalRenderer::VphalRenderer(
     m_statusTable(nullptr),
     maxSrcRect(),
     pHdrState(nullptr),
-    m_pRenderHal(pRenderHal),
+    m_pRenderHal((PRENDERHAL_INTERFACE_LEGACY)pRenderHal),
     m_pOsInterface(pRenderHal ? pRenderHal->pOsInterface : nullptr),
     m_pSkuTable(nullptr),
     m_pWaTable(nullptr),
@@ -1766,23 +1783,23 @@ VphalRenderer::VphalRenderer(
     m_renderGpuContext(MOS_GPU_CONTEXT_INVALID_HANDLE)
 {
     MOS_STATUS                          eStatus;
-    MOS_USER_FEATURE_VALUE_DATA         UserFeatureData;
+    uint32_t ssdControl = 0;
 
     VPHAL_RENDER_CHK_NULL(m_pRenderHal);
     VPHAL_RENDER_CHK_NULL(m_pOsInterface);
+    m_userSettingPtr = m_pOsInterface->pfnGetUserSettingInstance(m_pOsInterface);
 
     MOS_ZeroMemory(&pRender, sizeof(pRender));
 
     // Read Slice Shutdown (SSD Control) User Feature Key once during initialization
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    eStatus = MOS_UserFeature_ReadValue_ID(
-            nullptr,
-            __VPHAL_RNDR_SSD_CONTROL_ID,
-            &UserFeatureData,
-            m_pOsInterface->pOsContext);
+    eStatus = ReadUserSetting(
+            m_userSettingPtr,
+            ssdControl,
+            __VPHAL_RNDR_SSD_CONTROL,
+            MediaUserSetting::Group::Sequence);
     if (eStatus == MOS_STATUS_SUCCESS)
     {
-        uiSsdControl = UserFeatureData.u32Data;
+        uiSsdControl = ssdControl;
     }
 
     // Do not fail if User feature keys is not present
@@ -2159,6 +2176,15 @@ MOS_STATUS VphalRenderer::AllocateDebugDumper()
 
 #endif
 
+    // vphal oca dumper object should also be created for release driver.
+    VPHAL_DBG_OCA_DUMPER_CREATE(pRenderHal)
+    if (nullptr == pRenderHal->pVphalOcaDumper)
+    {
+        VPHAL_RENDER_ASSERTMESSAGE("Invalid null pointer!");
+        eStatus = MOS_STATUS_NULL_POINTER;
+        goto finish;
+    }
+
 finish:
     if (eStatus != MOS_STATUS_SUCCESS)
     {
@@ -2180,6 +2206,7 @@ finish:
             VPHAL_DBG_STATE_DUMPPER_DESTORY(pRenderHal->pStateDumper)
         }
 #endif
+        VPHAL_DBG_OCA_DUMPER_DESTORY(pRenderHal)
 
     }
 

@@ -140,7 +140,7 @@ protected:
     //! \return   VAStatus
     //!           VA_STATUS_SUCCESS if success, else fail reason
     //!
-    VAStatus ParseSeqParams(void *ptr);
+    virtual VAStatus ParseSeqParams(void *ptr);
 
     //!
     //! \brief    Parse Slice Parameter buffer to Encode Context
@@ -212,6 +212,17 @@ protected:
     //!           VA_STATUS_SUCCESS if success, else fail reason
     //!
     VAStatus ParseMiscParams(void *ptr);
+
+    //!
+    //! \brief    Parse QMatrix Parameter buffer to Encode Context
+    //!
+    //! \param    [in] ptr
+    //!           Pointer to QMatrix Parameter buffer
+    //!
+    //! \return   VAStatus
+    //!           VA_STATUS_SUCCESS if success, else fail reason
+    //!
+    VAStatus Qmatrix(void *ptr);
 
     uint16_t m_previousFRvalue = 0; //!< For saving FR value to be used in case of dynamic BRC reset.
 

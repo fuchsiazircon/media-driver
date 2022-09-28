@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -102,7 +102,7 @@ public:
     void Free(OsContext* osContextPtr, uint32_t  freeFlag = 0);
 
     //!
-    //! \brief  Check whether the specific graphic resouces is equal to the current one
+    //! \brief  Check whether the specific graphic resources is equal to the current one
     //! \param  [in] toCompare
     //!         ptr to the graphics resource to be compared with 
     //! \return Returns true if the two resources are equal and false otherwise.
@@ -110,7 +110,7 @@ public:
     bool IsEqual(GraphicsResource* toCompare);
 
     //!
-    //! \brief  Check whether the current graphic resouce is valid
+    //! \brief  Check whether the current graphic resource is valid
     //! \return Returns true if a resource is valid and false otherwise.
     //!
     bool IsValid();
@@ -146,10 +146,10 @@ public:
 
 protected:
     //!
-    //! \brief  Converts MOS format infot GMM format.
-    //! \return the converting result.
+    //! \brief  Set tilemode by force to GMM info flag.
+    //! \return MOS_SUCCESS on success case.
     //!
-    GMM_RESOURCE_FORMAT ConvertMosFmtToGmmFmt(MOS_FORMAT format);
+    MOS_STATUS SetTileModebyForce(GMM_RESCREATE_PARAMS &gmmParams, MOS_TILE_MODE_GMM tileMode);
 
 private:
 

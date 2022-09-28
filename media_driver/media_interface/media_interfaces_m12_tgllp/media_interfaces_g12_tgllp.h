@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017-2020, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -37,6 +37,7 @@
 #include "media_interfaces_renderhal.h"
 #include "media_interfaces_nv12top010.h"
 #include "media_interfaces_decode_histogram.h"
+#include "media_interfaces_hwinfo_device.h"
 
 #include "mhw_cp_interface.h"
 #include "mhw_mi_g12_X.h"
@@ -48,7 +49,7 @@
 #include "mhw_vdbox_hcp_g12_X.h"
 #include "mhw_vdbox_huc_g12_X.h"
 #include "mhw_vdbox_vdenc_g12_X.h"
-#include "mhw_blt.h"
+#include "mhw_blt_legacy.h"
 #include "mhw_vdbox_avp_g12_X.h"
 
 #ifdef IGFX_VDENC_INTERFACE_EXT_SUPPORT
@@ -77,6 +78,9 @@
 
 #ifdef _MPEG2_DECODE_SUPPORTED
 #include "codechal_decode_mpeg2_g12.h"
+#ifdef _APOGEIOS_SUPPORTED
+#include "decode_mpeg2_pipeline_adapter_m12.h"
+#endif
 #endif
 
 #ifdef _VC1_DECODE_SUPPORTED
@@ -93,6 +97,9 @@
 
 #ifdef _JPEG_ENCODE_SUPPORTED
 #include "codechal_encode_jpeg_g12.h"
+#ifdef _APOGEIOS_SUPPORTED
+#include "decode_jpeg_pipeline_adapter_m12.h"
+#endif
 #endif
 
 #ifdef _AV1_DECODE_SUPPORTED
@@ -120,7 +127,6 @@
 #ifdef _HEVC_ENCODE_VDENC_SUPPORTED
 #include "codechal_vdenc_hevc_g12.h"
 #ifdef _APOGEIOS_SUPPORTED
-#include "encode_hevc_vdenc_pipeline_adapter_g12.h"
 #include "decode_hevc_pipeline_adapter_m12.h"
 #include "decode_vp9_pipeline_adapter_m12.h"
 #endif
@@ -135,7 +141,7 @@
 
 #include "cm_hal_g12.h"
 #include "vphal_g12_tgllp.h"
-#include "renderhal_g12.h"
+#include "renderhal_g12_0.h"
 #include "media_user_settings_mgr_g12.h"
 
 #include "codechal_decode_histogram_g12.h"
@@ -314,12 +320,16 @@ public:
         PMOS_CONTEXT    osDriverContext,
         bool            bInitVphalState,
         MOS_STATUS      *eStatus);
+
+    MOS_STATUS CreateVpPlatformInterface(
+        PMOS_INTERFACE osInterface,
+        MOS_STATUS *   eStatus);
 };
 
 class RenderHalInterfacesG12Tgllp : public RenderHalDevice
 {
 protected:
-    using XRenderHal = XRenderHal_Interface_g12;
+    using XRenderHal = XRenderHal_Interface_G12_0;
     MOS_STATUS Initialize();
 };
 
@@ -331,6 +341,12 @@ public:
     MOS_STATUS Initialize(
         CodechalHwInterface *hwInterface,
         PMOS_INTERFACE osInterface);
+};
+
+class MediaInterfacesHwInfoDeviceG12Tgllp : public MediaInterfacesHwInfoDevice
+{
+public:
+    MOS_STATUS Initialize(PLATFORM platform);
 };
 
 #endif // __MEDIA_INTERFACES_G12_TGLLP_H__

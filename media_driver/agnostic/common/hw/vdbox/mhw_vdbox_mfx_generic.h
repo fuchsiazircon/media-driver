@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017-2018, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -29,6 +29,7 @@
 #define _MHW_VDBOX_MFX_GENERIC_H_
 
 #include "mhw_vdbox_mfx_interface.h"
+#include "mhw_cp_interface.h"
 
 //!  MHW Vdbox Mfx generic interface
 /*!
@@ -164,6 +165,8 @@ protected:
         }
         else if (params->Standard == CODECHAL_MPEG2)
         {
+            MHW_MI_CHK_NULL(params->pMpeg2IqMatrix);
+
             if (params->Mode == CODECHAL_ENCODE_MODE_MPEG2)
             {
                 cmd.DW1.Obj0.Avc = mpeg2QmIntra;
@@ -243,7 +246,9 @@ protected:
         }
         else if (params->Standard == CODECHAL_JPEG)
         {
+            MHW_MI_CHK_NULL(params->pJpegQuantMatrix);
             cmd.DW1.Obj0.Avc = params->pJpegQuantMatrix->m_jpegQMTableType[params->JpegQMTableSelector];
+
             if (params->bJpegQMRotation)
             {
                 for (auto i = 0; i < 8; i++)
@@ -597,18 +602,9 @@ protected:
         cmd.DW3.SliceAlphaC0OffsetDiv2 = avcSliceState->ucSliceAlphaC0OffsetDiv2;
 
         auto widthInMb = picParams->pic_width_in_mbs_minus1 + 1;
-        if (avcSliceState->bPhantomSlice)
-        {
-            cmd.DW4.SliceStartMbNum = widthInMb * frameFieldHeightInMb;
-            cmd.DW4.SliceVerticalPosition = frameFieldHeightInMb;
-            cmd.DW4.SliceHorizontalPosition = widthInMb;
-        }
-        else
-        {
-            cmd.DW4.SliceStartMbNum = sliceParams->first_mb_in_slice * mbaffMultiplier;
-            cmd.DW4.SliceVerticalPosition = (sliceParams->first_mb_in_slice / widthInMb) * mbaffMultiplier;
-            cmd.DW4.SliceHorizontalPosition = sliceParams->first_mb_in_slice % widthInMb;
-        }
+        cmd.DW4.SliceStartMbNum = sliceParams->first_mb_in_slice * mbaffMultiplier;
+        cmd.DW4.SliceVerticalPosition = (sliceParams->first_mb_in_slice / widthInMb) * mbaffMultiplier;
+        cmd.DW4.SliceHorizontalPosition = sliceParams->first_mb_in_slice % widthInMb;
 
         if (avcSliceState->bLastSlice)
         {
@@ -2755,6 +2751,10 @@ protected:
 
         MHW_MI_CHK_NULL(cmdBuffer);
         MHW_MI_CHK_NULL(params);
+        MHW_MI_CHK_NULL(params->pDCBits);
+        MHW_MI_CHK_NULL(params->pDCValues);
+        MHW_MI_CHK_NULL(params->pACBits);
+        MHW_MI_CHK_NULL(params->pACValues);
 
         typename TMfxCmds::MFX_JPEG_HUFF_TABLE_STATE_CMD cmd;
 
@@ -2907,6 +2907,11 @@ public:
     inline uint32_t GetAvcImgStateSize()
     {
         return TMfxCmds::MFX_AVC_IMG_STATE_CMD::byteSize;
+    }
+
+    inline uint32_t GetAvcSlcStateSize()
+    {
+        return TMfxCmds::MFX_AVC_SLICE_STATE_CMD::byteSize;
     }
 
 };

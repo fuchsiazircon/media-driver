@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017-2020, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -191,7 +191,8 @@ MOS_STATUS CodechalEncoderState::CreateGpuContexts()
             m_computeContextEnabled = false;
         }
 
-        if (m_osInterface->osCpInterface->IsHMEnabled() && MEDIA_IS_SKU(m_skuTable, FtrRAMode))
+        if (m_osInterface->osCpInterface->IsHMEnabled() &&
+            (MEDIA_IS_SKU(m_skuTable, FtrRAMode) || MEDIA_IS_SKU(m_skuTable, FtrProtectedEnableBitRequired)))
         {
             if (m_computeContextEnabled)
             {
@@ -203,7 +204,8 @@ MOS_STATUS CodechalEncoderState::CreateGpuContexts()
                 gpuContext          = MOS_GPU_CONTEXT_RENDER_RA;
                 renderGpuNode       = MOS_GPU_NODE_3D;
             }
-            createOption.RAMode     = 1;
+            createOption.RAMode     = MEDIA_IS_SKU(m_skuTable, FtrRAMode);
+            createOption.ProtectMode = MEDIA_IS_SKU(m_skuTable, FtrProtectedEnableBitRequired);
         }
         else
         {
@@ -218,6 +220,7 @@ MOS_STATUS CodechalEncoderState::CreateGpuContexts()
                 renderGpuNode = MOS_GPU_NODE_3D;
             }
             createOption.RAMode = 0;
+            createOption.ProtectMode = 0;
         }
 
         if (m_hwInterface->m_slicePowerGate)
@@ -966,6 +969,11 @@ MOS_STATUS CodechalEncoderState::Initialize(
         }
     }
 
+    if (m_standard == CODECHAL_AVC)
+    {
+        m_bRenderOcaEnabled = true;
+    }
+
     // Disable SHME and UHME if HME is disabled
     if(!m_hmeSupported)
     {
@@ -1423,6 +1431,7 @@ MOS_STATUS CodechalEncoderState::AllocateResources()
     m_encodeStatusBuf.dwSliceReportOffset     = CODECHAL_OFFSETOF(EncodeStatus, sliceReport);
     m_encodeStatusBuf.dwHuCStatusMaskOffset   = CODECHAL_OFFSETOF(EncodeStatus, HuCStatusRegMask);
     m_encodeStatusBuf.dwHuCStatusRegOffset    = CODECHAL_OFFSETOF(EncodeStatus, HuCStatusReg);
+    m_encodeStatusBuf.dwHuCStatus2RegOffset   = CODECHAL_OFFSETOF(EncodeStatus, HuCStatus2Reg);
     m_encodeStatusBuf.dwLookaheadStatusOffset = CODECHAL_OFFSETOF(EncodeStatus, lookaheadStatus);
 
     m_encodeStatusBuf.wCurrIndex  = 0;
@@ -1666,6 +1675,16 @@ MOS_STATUS CodechalEncoderState::AllocateResources()
                 &m_resHucStatus2Buffer),
             "%s: Failed to allocate HUC STATUS 2 Buffer\n", __FUNCTION__);
     }
+
+    allocParamsForBufferLinear.dwBytes = sizeof(uint32_t);
+    allocParamsForBufferLinear.pBufName = "PredicationBuffer";
+
+    CODECHAL_ENCODE_CHK_STATUS_MESSAGE_RETURN(
+        m_osInterface->pfnAllocateResource(
+            m_osInterface,
+            &allocParamsForBufferLinear,
+            &m_predicationBuffer),
+        "%s: Failed to allocate predication buffer\n", __FUNCTION__);
 
     return eStatus;
 }
@@ -2006,6 +2025,9 @@ MOS_STATUS CodechalEncoderState::ExecuteMeKernel(
         &walkerParams,
         &walkerCodecParams));
 
+    HalOcaInterface::TraceMessage(cmdBuffer, *m_osInterface->pOsContext, __FUNCTION__, sizeof(__FUNCTION__));
+    HalOcaInterface::OnDispatch(cmdBuffer, *m_osInterface->pOsContext, *m_miInterface, *m_renderEngineInterface->GetMmioRegisters());
+
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_renderEngineInterface->AddMediaObjectWalkerCmd(
         &cmdBuffer,
         &walkerParams));
@@ -2273,6 +2295,8 @@ void CodechalEncoderState::FreeResources()
     {
         m_osInterface->pfnFreeResource(m_osInterface, &m_resVdencCmdInitializerDataBuffer[i]);
     }
+
+    m_osInterface->pfnFreeResource(m_osInterface, &m_predicationBuffer);
 
     return;
 }
@@ -2590,8 +2614,10 @@ MOS_STATUS CodechalEncoderState::SendGenericKernelCmds(
             // frame tracking tag is only added in the last command buffer header
             requestFrameTracking = m_singleTaskPhaseSupported ? m_firstTaskInPhase : m_lastTaskInPhase;
         }
+
         // Send command buffer header at the beginning (OS dependent)
-        CODECHAL_ENCODE_CHK_STATUS_RETURN(SendPrologWithFrameTracking(cmdBuffer, requestFrameTracking));
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(
+            SendPrologWithFrameTracking(cmdBuffer, requestFrameTracking, m_bRenderOcaEnabled ? m_renderEngineInterface->GetMmioRegisters() : nullptr));
 
         m_firstTaskInPhase = false;
     }
@@ -3865,6 +3891,7 @@ MOS_STATUS CodechalEncoderState::ReadCounterValue(uint16_t index, EncodeStatusRe
     CODECHAL_ENCODE_FUNCTION_ENTER;
     CODECHAL_ENCODE_CHK_NULL_RETURN(encodeStatusReport);
     uint64_t *address2Counter = nullptr;
+    uint32_t ctr[4] = { 0 };
 
     if (m_hwInterface->GetCpInterface()->IsHwCounterIncrement(m_osInterface))
     {
@@ -3897,7 +3924,6 @@ MOS_STATUS CodechalEncoderState::ReadCounterValue(uint16_t index, EncodeStatusRe
     else
     {
         //Report driver generated counter which was submitted to HW by command
-        uint32_t ctr[4] = { 0 };
         eStatus = m_hwInterface->GetCpInterface()->GetCounterValue(ctr);
         if (MOS_STATUS_SUCCESS == eStatus)
         {
@@ -4024,6 +4050,47 @@ MOS_STATUS CodechalEncoderState::GetStatusReport(
             CODECHAL_DEBUG_TOOL(
                 m_statusReportDebugInterface->m_bufferDumpFrameNum = encodeStatus->dwStoredData;
             )
+
+            // to be discussed, how to identify whether huc invloved in pipeline
+            if (!m_swBrcMode && m_vdencEnabled && m_vdencBrcEnabled && (m_standard == CODECHAL_HEVC || m_standard == CODECHAL_AVC || m_standard == CODECHAL_VP9))
+            {
+                MOS_USER_FEATURE_VALUE_WRITE_DATA userFeatureWriteData;
+                MOS_ZeroMemory(&userFeatureWriteData, sizeof(MOS_USER_FEATURE_VALUE_WRITE_DATA));
+
+                if (!MEDIA_IS_SKU(m_hwInterface->GetSkuTable(), FtrEnableMediaKernels))
+                {
+                    CODECHAL_ENCODE_ASSERTMESSAGE("Failed to load HuC firmware!");
+
+                    // Reporting
+                    MOS_ZeroMemory(&userFeatureWriteData, sizeof(MOS_USER_FEATURE_VALUE_WRITE_DATA));
+                    userFeatureWriteData = __NULL_USER_FEATURE_VALUE_WRITE_DATA__;
+                    userFeatureWriteData.Value.i32Data  = 1;
+                    userFeatureWriteData.ValueID        = __MEDIA_USER_FEATURE_VALUE_ENCODE_HUC_FIRMWARE_LOAD_FAILED_ID;
+                    MOS_UserFeature_WriteValues_ID(nullptr, &userFeatureWriteData, 1, m_osInterface->pOsContext);
+
+                    return MOS_STATUS_HUC_KERNEL_FAILED;
+                }
+                else if (!(encodeStatus->HuCStatus2Reg & m_hucInterface->GetHucStatus2ImemLoadedMask()))
+                {
+                    CODECHAL_ENCODE_ASSERTMESSAGE("HuC status2 indicates Valid Imem Load failed!");
+
+                    // Reporting
+                    MOS_ZeroMemory(&userFeatureWriteData, sizeof(MOS_USER_FEATURE_VALUE_WRITE_DATA));
+                    userFeatureWriteData = __NULL_USER_FEATURE_VALUE_WRITE_DATA__;
+                    userFeatureWriteData.Value.i32Data  = 1;
+                    userFeatureWriteData.ValueID        = __MEDIA_USER_FEATURE_VALUE_ENCODE_HUC_IMEM_LOAD_FALIED_ID;
+                    MOS_UserFeature_WriteValues_ID(nullptr, &userFeatureWriteData, 1, m_osInterface->pOsContext);
+
+#if (_DEBUG || _RELEASE_INTERNAL)
+                    MOS_ZeroMemory(&userFeatureWriteData, sizeof(MOS_USER_FEATURE_VALUE_WRITE_DATA));
+                    userFeatureWriteData = __NULL_USER_FEATURE_VALUE_WRITE_DATA__;
+                    userFeatureWriteData.Value.u32Data  = encodeStatus->HuCStatus2Reg;
+                    userFeatureWriteData.ValueID        = __MEDIA_USER_FEATURE_VALUE_ENCODE_HUC_STATUS2_VALUE;
+                    MOS_UserFeature_WriteValues_ID(nullptr, &userFeatureWriteData, 1, m_osInterface->pOsContext);
+#endif
+                    return MOS_STATUS_HUC_KERNEL_FAILED;
+                }
+            }
 
             if ((m_standard == CODECHAL_HEVC && m_vdencEnabled && (encodeStatus->HuCStatusReg & m_hucInterface->GetHevcVdencHucErrorFlagMask())) ||
                 (m_standard == CODECHAL_AVC  && m_vdencEnabled && (encodeStatus->HuCStatusReg & m_hucInterface->GetAvcVdencHucErrorFlagMask())) ||
@@ -4214,7 +4281,7 @@ MOS_STATUS CodechalEncoderState::GetStatusReport(
                             "EncodeStatusReport_Buffer"));
 
                         CODECHAL_ENCODE_CHK_STATUS_RETURN(m_statusReportDebugInterface->DumpEncodeStatusReport(
-                            (uint8_t*)encodeStatusReport));
+                            encodeStatusReport));
 
                         CODECHAL_ENCODE_CHK_STATUS_RETURN(DumpFrameStatsBuffer(m_statusReportDebugInterface));
 
@@ -4507,6 +4574,12 @@ MOS_STATUS CodechalEncoderState::SendPrologWithFrameTracking(
 
     MOS_GPU_CONTEXT gpuContext = m_osInterface->pfnGetGpuContext(m_osInterface);
 
+    // Send Start Marker command
+    if (m_encodeParams.m_setMarkerEnabled)
+    {
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(SendMarkerCommand(cmdBuffer, MOS_RCS_ENGINE_USED(gpuContext)));
+    }
+
     // initialize command buffer attributes
     cmdBuffer->Attributes.bTurboMode               = m_hwInterface->m_turboMode;
     cmdBuffer->Attributes.bMediaPreemptionEnabled  = MOS_RCS_ENGINE_USED(gpuContext) ?
@@ -4539,7 +4612,162 @@ MOS_STATUS CodechalEncoderState::SendPrologWithFrameTracking(
     genericPrologParams.dwStoreDataValue = m_storeData - 1;
     CODECHAL_ENCODE_CHK_STATUS_RETURN(Mhw_SendGenericPrologCmd(cmdBuffer, &genericPrologParams, mmioRegister));
 
+    // Send predication command
+    if (m_encodeParams.m_predicationEnabled)
+    {
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(SendPredicationCommand(cmdBuffer));
+    }
+
     return eStatus;
+}
+
+MOS_STATUS CodechalEncoderState::SendPredicationCommand(
+    PMOS_COMMAND_BUFFER             cmdBuffer)
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    CODECHAL_ENCODE_CHK_NULL_RETURN(cmdBuffer);
+    CODECHAL_ENCODE_CHK_NULL_RETURN(m_miInterface);
+
+    // Predication can be set based on the value of 64-bits within a buffer
+    auto PreparePredicationBuf = [&](bool predicationNotEqualZero) {
+        auto mmioRegistersMfx = m_hwInterface->SelectVdboxAndGetMmioRegister(m_vdboxIndex, cmdBuffer);
+        MHW_MI_FLUSH_DW_PARAMS  flushDwParams;
+        MOS_ZeroMemory(&flushDwParams, sizeof(flushDwParams));
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiFlushDwCmd(cmdBuffer, &flushDwParams));
+
+        // load presPredication to general purpose register0
+        MHW_MI_STORE_REGISTER_MEM_PARAMS    loadRegisterMemParams;
+        MOS_ZeroMemory(&loadRegisterMemParams, sizeof(loadRegisterMemParams));
+        loadRegisterMemParams.presStoreBuffer = m_encodeParams.m_presPredication;
+        loadRegisterMemParams.dwOffset = (uint32_t)m_encodeParams.m_predicationResOffset;
+        loadRegisterMemParams.dwRegister = mmioRegistersMfx->generalPurposeRegister0LoOffset;
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiLoadRegisterMemCmd(
+            cmdBuffer,
+            &loadRegisterMemParams));
+        MHW_MI_LOAD_REGISTER_IMM_PARAMS     loadRegisterImmParams;
+        MOS_ZeroMemory(&loadRegisterImmParams, sizeof(loadRegisterImmParams));
+        loadRegisterImmParams.dwData = 0;
+        loadRegisterImmParams.dwRegister = mmioRegistersMfx->generalPurposeRegister0HiOffset;
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiLoadRegisterImmCmd(
+            cmdBuffer,
+            &loadRegisterImmParams));
+
+        MOS_ZeroMemory(&loadRegisterMemParams, sizeof(loadRegisterMemParams));
+        loadRegisterMemParams.presStoreBuffer = m_encodeParams.m_presPredication;
+        loadRegisterMemParams.dwOffset = (uint32_t)m_encodeParams.m_predicationResOffset + sizeof(uint32_t);
+        loadRegisterMemParams.dwRegister = mmioRegistersMfx->generalPurposeRegister4LoOffset;
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiLoadRegisterMemCmd(
+            cmdBuffer,
+            &loadRegisterMemParams));
+        MOS_ZeroMemory(&loadRegisterImmParams, sizeof(loadRegisterImmParams));
+        loadRegisterImmParams.dwData = 0;
+        loadRegisterImmParams.dwRegister = mmioRegistersMfx->generalPurposeRegister4HiOffset;
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiLoadRegisterImmCmd(
+            cmdBuffer,
+            &loadRegisterImmParams));
+
+        //perform operation
+        MHW_MI_MATH_PARAMS  miMathParams;
+        MHW_MI_ALU_PARAMS   miAluParams[4];
+        MOS_ZeroMemory(&miMathParams, sizeof(miMathParams));
+        MOS_ZeroMemory(&miAluParams, sizeof(miAluParams));
+        // load     srcA, reg0
+        miAluParams[0].AluOpcode = MHW_MI_ALU_LOAD;
+        miAluParams[0].Operand1 = MHW_MI_ALU_SRCA;
+        miAluParams[0].Operand2 = MHW_MI_ALU_GPREG0;
+        // load     srcB, reg4
+        miAluParams[1].AluOpcode = MHW_MI_ALU_LOAD;
+        miAluParams[1].Operand1 = MHW_MI_ALU_SRCB;
+        miAluParams[1].Operand2 = MHW_MI_ALU_GPREG4;
+        // add      srcA, srcB
+        miAluParams[2].AluOpcode = predicationNotEqualZero ? MHW_MI_ALU_ADD : MHW_MI_ALU_OR;
+        miAluParams[2].Operand1 = MHW_MI_ALU_SRCB;
+        miAluParams[2].Operand2 = MHW_MI_ALU_GPREG4;
+        // store      reg0, ZF
+        miAluParams[3].AluOpcode = MHW_MI_ALU_STORE;
+        miAluParams[3].Operand1 = MHW_MI_ALU_GPREG0;
+        miAluParams[3].Operand2 = predicationNotEqualZero ? MHW_MI_ALU_ZF : MHW_MI_ALU_ACCU;
+        miMathParams.pAluPayload = miAluParams;
+        miMathParams.dwNumAluParams = 4; // four ALU commands needed for this substract opertaion. see following ALU commands.
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiMathCmd(
+            cmdBuffer,
+            &miMathParams));
+
+        // if MHW_MI_ALU_ZF, the zero flag will be 0xFFFFFFFF, else zero flag will be 0x0.
+        // if MHW_MI_ALU_ACCU, the OR result directly copied
+        MHW_MI_STORE_REGISTER_MEM_PARAMS    storeRegParams;
+        MOS_ZeroMemory(&storeRegParams, sizeof(storeRegParams));
+        storeRegParams.presStoreBuffer = &m_predicationBuffer;
+        storeRegParams.dwOffset = 0;
+        storeRegParams.dwRegister = mmioRegistersMfx->generalPurposeRegister0LoOffset;
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiStoreRegisterMemCmd(
+            cmdBuffer,
+            &storeRegParams));
+
+        CODECHAL_ENCODE_CHK_NULL_RETURN(m_encodeParams.m_tempPredicationBuffer);
+        *m_encodeParams.m_tempPredicationBuffer = &m_predicationBuffer;
+
+        return MOS_STATUS_SUCCESS;
+    };
+
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(PreparePredicationBuf(m_encodeParams.m_predicationNotEqualZero));
+
+    MHW_MI_CONDITIONAL_BATCH_BUFFER_END_PARAMS  condBBEndParams;
+    MOS_ZeroMemory(&condBBEndParams, sizeof(condBBEndParams));
+    condBBEndParams.presSemaphoreBuffer = &m_predicationBuffer;
+    condBBEndParams.dwOffset = 0;
+    condBBEndParams.dwValue = 0;
+    condBBEndParams.bDisableCompareMask = true;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiConditionalBatchBufferEndCmd(
+        cmdBuffer,
+        &condBBEndParams));
+
+    return MOS_STATUS_SUCCESS;
+}
+
+MOS_STATUS CodechalEncoderState::SendMarkerCommand(
+    PMOS_COMMAND_BUFFER cmdBuffer,
+    bool isRender)
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    CODECHAL_ENCODE_CHK_NULL_RETURN(cmdBuffer);
+    CODECHAL_ENCODE_CHK_NULL_RETURN(m_miInterface);
+
+    PMOS_RESOURCE presSetMarker = (PMOS_RESOURCE) m_encodeParams.m_presSetMarker;
+
+    if (Mos_ResourceIsNull(presSetMarker))
+    {
+        return MOS_STATUS_SUCCESS;
+    }
+
+    if (isRender)
+    {
+        // Send pipe_control to get the timestamp
+        MHW_PIPE_CONTROL_PARAMS             pipeControlParams;
+        MOS_ZeroMemory(&pipeControlParams, sizeof(pipeControlParams));
+        pipeControlParams.presDest          = presSetMarker;
+        pipeControlParams.dwResourceOffset  = 0;
+        pipeControlParams.dwPostSyncOp      = MHW_FLUSH_WRITE_TIMESTAMP_REG;
+        pipeControlParams.dwFlushMode       = MHW_FLUSH_WRITE_CACHE;
+
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddPipeControl(cmdBuffer, NULL, &pipeControlParams));
+    }
+    else
+    {
+        // Send flush_dw to get the timestamp 
+        MHW_MI_FLUSH_DW_PARAMS  flushDwParams;
+        MOS_ZeroMemory(&flushDwParams, sizeof(flushDwParams));
+        flushDwParams.pOsResource           = presSetMarker;
+        flushDwParams.dwResourceOffset      = 0;
+        flushDwParams.postSyncOperation     = MHW_FLUSH_WRITE_TIMESTAMP_REG;
+        flushDwParams.bQWordEnable          = 1;
+
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiFlushDwCmd(cmdBuffer, &flushDwParams));
+    }
+
+    return MOS_STATUS_SUCCESS;
 }
 
 MOS_STATUS CodechalEncoderState::UpdateCmdBufAttribute(
@@ -4582,7 +4810,7 @@ MOS_STATUS CodechalEncoderState::ExecuteEnc(
                     break;
                 }
 
-                MOS_Sleep(MHW_EVENT_TIMEOUT_MS);
+                MosUtilities::MosSleep(MHW_EVENT_TIMEOUT_MS);
             }
 
             CODECHAL_ENCODE_VERBOSEMESSAGE("Waited for %d ms", (MHW_TIMEOUT_MS_DEFAULT - waitMs));
@@ -4881,6 +5109,8 @@ CodechalEncoderState::CodechalEncoderState(
     PCODECHAL_STANDARD_INFO standardInfo):
     Codechal(hwInterface, debugInterface)
 {
+    pfnGetKernelHeaderAndSize = nullptr;
+
     // Add Null checks here for all interfaces.
     CODECHAL_ENCODE_CHK_NULL_NO_STATUS_RETURN(m_hwInterface);
     m_mfxInterface = m_hwInterface->GetMfxInterface();
@@ -4919,8 +5149,6 @@ CodechalEncoderState::CodechalEncoderState(
     {
         m_meKernelStates[i] = MHW_KERNEL_STATE();
     }
-
-    pfnGetKernelHeaderAndSize = nullptr;
 
     MOS_ZeroMemory(&m_encodeParams, sizeof(m_encodeParams));
     MOS_ZeroMemory(&m_resHwCount, sizeof(m_resHwCount));
@@ -5065,21 +5293,84 @@ MOS_STATUS CodechalEncoderState::ResolveMetaData(
     MOS_COMMAND_BUFFER cmdBuffer;
     MOS_ZeroMemory(&cmdBuffer, sizeof(cmdBuffer));
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_osInterface->pfnGetCommandBuffer(m_osInterface, &cmdBuffer, 0));
+
     MHW_MI_COPY_MEM_MEM_PARAMS CpyParams;
     CpyParams.presSrc = pHwLayoutMetaData;
     CpyParams.presDst = pResolvedLayoutMetadata;
-    int bufSize = m_metaDataOffset.dwMetaDataSize + m_numSlices*m_metaDataOffset.dwMetaDataSubRegionSize;
+
+    int bufSize = m_metaDataOffset.dwMetaDataSize + m_numSlices * m_metaDataOffset.dwMetaDataSubRegionSize;
     for (int i = 0; i < bufSize; i = i + 4)
     {
         CpyParams.dwSrcOffset = i;
         CpyParams.dwDstOffset = i;
-        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiCopyMemMemCmd(&cmdBuffer,&CpyParams));
+        CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiCopyMemMemCmd(&cmdBuffer, &CpyParams));
     }
+
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiBatchBufferEnd(&cmdBuffer, nullptr));
     m_osInterface->pfnReturnCommandBuffer(m_osInterface, &cmdBuffer, 0);
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_osInterface->pfnSubmitCommandBuffer(m_osInterface, &cmdBuffer, false));
 
     return eStatus;
+}
+
+MOS_STATUS CodechalEncoderState::ReportErrorFlag(
+    PMOS_RESOURCE pMetadataBuffer,
+    uint32_t      size,
+    uint32_t      offset,
+    uint32_t      flag)
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    m_metaDataOffset.dwMetaDataSize = size;  // init common
+
+    MOS_COMMAND_BUFFER cmdBuffer;
+    MOS_ZeroMemory(&cmdBuffer, sizeof(cmdBuffer));
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_osInterface->pfnGetCommandBuffer(m_osInterface, &cmdBuffer, 0));
+
+    MHW_MI_STORE_DATA_PARAMS storeDataParams;
+    MOS_ZeroMemory(&storeDataParams, sizeof(storeDataParams));
+
+    // Report error flags to metadata buffer
+    storeDataParams.pOsResource      = pMetadataBuffer;
+    storeDataParams.dwResourceOffset = offset;
+    storeDataParams.dwValue          = flag;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiStoreDataImmCmd(&cmdBuffer, &storeDataParams));
+
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiBatchBufferEnd(&cmdBuffer, nullptr));
+    m_osInterface->pfnReturnCommandBuffer(m_osInterface, &cmdBuffer, 0);
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_osInterface->pfnSubmitCommandBuffer(m_osInterface, &cmdBuffer, false));
+
+    return MOS_STATUS_SUCCESS;
+}
+
+MOS_STATUS CodechalEncoderState::StoreHuCStatus2Report(PMOS_COMMAND_BUFFER cmdBuffer)
+{
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+#if (_DEBUG || _RELEASE_INTERNAL)
+    if (m_swBrcMode != nullptr)
+    {
+        // Skip check if SW BRC DLL path
+        return MOS_STATUS_SUCCESS;
+    }
+#endif // _DEBUG || _RELEASE_INTERNAL
+
+    CODECHAL_ENCODE_CHK_NULL_RETURN(cmdBuffer);
+
+    EncodeStatusBuffer encodeStatusBuf = m_encodeStatusBuf;
+
+    uint32_t baseOffset =
+        (encodeStatusBuf.wCurrIndex * encodeStatusBuf.dwReportSize) + sizeof(uint32_t) * 2;  // pEncodeStatus is offset by 2 DWs in the resource
+
+    // store HUC_STATUS2 register
+    MHW_MI_STORE_REGISTER_MEM_PARAMS storeRegParams;
+    MOS_ZeroMemory(&storeRegParams, sizeof(storeRegParams));
+    storeRegParams.presStoreBuffer  = &encodeStatusBuf.resStatusBuffer;
+    storeRegParams.dwOffset         = baseOffset + encodeStatusBuf.dwHuCStatus2RegOffset;
+    storeRegParams.dwRegister       = m_hucInterface->GetMmioRegisters(m_vdboxIndex)->hucStatus2RegOffset;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiStoreRegisterMemCmd(cmdBuffer, &storeRegParams));
+
+    return MOS_STATUS_SUCCESS;
 }
 
 #if USE_CODECHAL_DEBUG_TOOL
@@ -5131,7 +5422,6 @@ MOS_STATUS CodechalEncoderState::AddBufferWithIMMValue(
     bool                        bAdd)
 {
     MHW_MI_STORE_REGISTER_MEM_PARAMS    StoreRegParams;
-    MHW_MI_STORE_DATA_PARAMS            StoreDataParams;
     MHW_MI_LOAD_REGISTER_REG_PARAMS     LoadRegRegParams;
     MHW_MI_LOAD_REGISTER_IMM_PARAMS     LoadRegisterImmParams;
     MHW_MI_FLUSH_DW_PARAMS              FlushDwParams;
@@ -5141,7 +5431,7 @@ MOS_STATUS CodechalEncoderState::AddBufferWithIMMValue(
 
     CODECHAL_ENCODE_FUNCTION_ENTER;
 
-    if (m_vdboxIndex > m_mfxInterface->GetMaxVdboxIndex())                                                                         \
+    if (m_vdboxIndex > m_mfxInterface->GetMaxVdboxIndex())
     {
         CODECHAL_ENCODE_ASSERTMESSAGE("ERROR - vdbox index exceed the maximum");
         eStatus = MOS_STATUS_INVALID_PARAMETER;
@@ -5213,6 +5503,140 @@ MOS_STATUS CodechalEncoderState::AddBufferWithIMMValue(
 
     MiMathParams.pAluPayload = MiAluParams;
     MiMathParams.dwNumAluParams = 4; // four ALU commands needed for this substract opertaion. see following ALU commands.
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiMathCmd(
+        cmdBuffer,
+        &MiMathParams));
+
+    // update the value
+    MOS_ZeroMemory(&StoreRegParams, sizeof(StoreRegParams));
+    StoreRegParams.presStoreBuffer = presStoreBuffer;
+    StoreRegParams.dwOffset = offset;
+    StoreRegParams.dwRegister = pMmioRegistersMfx->generalPurposeRegister0LoOffset;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiStoreRegisterMemCmd(cmdBuffer, &StoreRegParams));
+
+    return eStatus;
+}
+
+MOS_STATUS CodechalEncoderState::SetBufferWithIMMValueU16(
+    PMOS_COMMAND_BUFFER cmdBuffer,
+    PMOS_RESOURCE       presStoreBuffer,
+    uint32_t            offset,
+    uint32_t            value,
+    bool                bSecond)
+{
+    MHW_MI_STORE_REGISTER_MEM_PARAMS StoreRegParams;
+    MHW_MI_LOAD_REGISTER_REG_PARAMS  LoadRegRegParams;
+    MHW_MI_LOAD_REGISTER_IMM_PARAMS  LoadRegisterImmParams;
+    MHW_MI_FLUSH_DW_PARAMS           FlushDwParams;
+    MHW_MI_MATH_PARAMS               MiMathParams;
+    MHW_MI_ALU_PARAMS                MiAluParams[4]; // is used twice
+    MOS_STATUS                       eStatus = MOS_STATUS_SUCCESS;
+
+    CODECHAL_ENCODE_FUNCTION_ENTER;
+
+    if (m_vdboxIndex > m_mfxInterface->GetMaxVdboxIndex())
+    {
+        CODECHAL_ENCODE_ASSERTMESSAGE("ERROR - vdbox index exceed the maximum");
+        eStatus = MOS_STATUS_INVALID_PARAMETER;
+        return eStatus;
+    }
+
+    auto pMmioRegistersMfx = m_mfxInterface->GetMmioRegisters(m_vdboxIndex);
+    auto pMmioRegistersHcp = m_hcpInterface->GetMmioRegisters(m_vdboxIndex);
+
+    MOS_ZeroMemory(&FlushDwParams, sizeof(FlushDwParams));
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiFlushDwCmd(cmdBuffer, &FlushDwParams));
+
+    MOS_ZeroMemory(&LoadRegRegParams, sizeof(LoadRegRegParams));
+
+    MHW_MI_LOAD_REGISTER_MEM_PARAMS miLoadRegMemParams;
+    MOS_ZeroMemory(&miLoadRegMemParams, sizeof(miLoadRegMemParams));
+
+    miLoadRegMemParams.presStoreBuffer = presStoreBuffer;
+    miLoadRegMemParams.dwOffset = offset;
+    miLoadRegMemParams.dwRegister = pMmioRegistersMfx->generalPurposeRegister0LoOffset;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiLoadRegisterMemCmd(cmdBuffer, &miLoadRegMemParams));
+
+    MOS_ZeroMemory(&LoadRegisterImmParams, sizeof(LoadRegisterImmParams));
+    LoadRegisterImmParams.dwData = 0;
+    LoadRegisterImmParams.dwRegister = pMmioRegistersMfx->generalPurposeRegister0HiOffset;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiLoadRegisterImmCmd(
+        cmdBuffer,
+        &LoadRegisterImmParams));
+
+    uint32_t mask = bSecond ? 0xffff : 0xffff0000;
+    value         = bSecond ? value << 16 : value;
+
+    MOS_ZeroMemory(&LoadRegisterImmParams, sizeof(LoadRegisterImmParams));
+    LoadRegisterImmParams.dwData = mask;
+    LoadRegisterImmParams.dwRegister = pMmioRegistersMfx->generalPurposeRegister4LoOffset;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiLoadRegisterImmCmd(
+        cmdBuffer,
+        &LoadRegisterImmParams));
+    MOS_ZeroMemory(&LoadRegisterImmParams, sizeof(LoadRegisterImmParams));
+    LoadRegisterImmParams.dwData = 0;
+    LoadRegisterImmParams.dwRegister = pMmioRegistersMfx->generalPurposeRegister4HiOffset;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiLoadRegisterImmCmd(
+        cmdBuffer,
+        &LoadRegisterImmParams));
+
+    MOS_ZeroMemory(&MiMathParams, sizeof(MiMathParams));
+    MOS_ZeroMemory(&MiAluParams, sizeof(MiAluParams));
+    // load    srcA, reg0
+    MiAluParams[0].AluOpcode = MHW_MI_ALU_LOAD;
+    MiAluParams[0].Operand1  = MHW_MI_ALU_SRCA;
+    MiAluParams[0].Operand2  = MHW_MI_ALU_GPREG0;
+    // load    srcB, reg4
+    MiAluParams[1].AluOpcode = MHW_MI_ALU_LOAD;
+    MiAluParams[1].Operand1  = MHW_MI_ALU_SRCB;
+    MiAluParams[1].Operand2  = MHW_MI_ALU_GPREG4;
+
+    // and     srcA, srcB
+    MiAluParams[2].AluOpcode = MHW_MI_ALU_AND;
+
+    // store   reg0, ACCU
+    MiAluParams[3].AluOpcode = MHW_MI_ALU_STORE;
+    MiAluParams[3].Operand1  = MHW_MI_ALU_GPREG0;
+    MiAluParams[3].Operand2  = MHW_MI_ALU_ACCU;
+
+    MiMathParams.pAluPayload    = MiAluParams;
+    MiMathParams.dwNumAluParams = 4;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiMathCmd(
+        cmdBuffer,
+        &MiMathParams));
+
+    MOS_ZeroMemory(&LoadRegisterImmParams, sizeof(LoadRegisterImmParams));
+    LoadRegisterImmParams.dwData     = value;
+    LoadRegisterImmParams.dwRegister = pMmioRegistersMfx->generalPurposeRegister4LoOffset;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiLoadRegisterImmCmd(
+        cmdBuffer,
+        &LoadRegisterImmParams));
+    MOS_ZeroMemory(&LoadRegisterImmParams, sizeof(LoadRegisterImmParams));
+    LoadRegisterImmParams.dwData     = 0;
+    LoadRegisterImmParams.dwRegister = pMmioRegistersMfx->generalPurposeRegister4HiOffset;
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiLoadRegisterImmCmd(
+        cmdBuffer,
+        &LoadRegisterImmParams));
+
+    // load    srcA, reg0
+    MiAluParams[0].AluOpcode = MHW_MI_ALU_LOAD;
+    MiAluParams[0].Operand1  = MHW_MI_ALU_SRCA;
+    MiAluParams[0].Operand2  = MHW_MI_ALU_GPREG0;
+    // load    srcB, reg4
+    MiAluParams[1].AluOpcode = MHW_MI_ALU_LOAD;
+    MiAluParams[1].Operand1  = MHW_MI_ALU_SRCB;
+    MiAluParams[1].Operand2  = MHW_MI_ALU_GPREG4;
+
+    // or      srcA, srcB
+    MiAluParams[2].AluOpcode = MHW_MI_ALU_OR;
+
+    // store   reg0, ACCU
+    MiAluParams[3].AluOpcode = MHW_MI_ALU_STORE;
+    MiAluParams[3].Operand1  = MHW_MI_ALU_GPREG0;
+    MiAluParams[3].Operand2  = MHW_MI_ALU_ACCU;
+
+    MiMathParams.pAluPayload = MiAluParams;
+    MiMathParams.dwNumAluParams = 4; // 4 ALU commands needed for this opertaion. see following ALU commands.
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiMathCmd(
         cmdBuffer,
         &MiMathParams));

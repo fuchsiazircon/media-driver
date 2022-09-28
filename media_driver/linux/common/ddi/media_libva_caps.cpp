@@ -35,6 +35,7 @@
 #include "media_ddi_encode_const.h"
 #include "media_ddi_prot.h"
 #include "media_libva_caps_factory.h"
+#include "drm_fourcc.h"
 
 typedef MediaLibvaCapsFactory<MediaLibvaCaps, DDI_MEDIA_CONTEXT> CapsFactory;
 
@@ -83,14 +84,16 @@ const uint32_t MediaLibvaCaps::m_vpSurfaceAttr[m_numVpSurfaceAttr] =
     VA_FOURCC('R', 'G', 'B', 'P'),
     VA_FOURCC('R', 'G', 'B', 'X'),
     VA_FOURCC('P', '0', '1', '0'),
-    VA_FOURCC('R','G','2', '4'),
+    VA_FOURCC('R', 'G', '2', '4'),
     VA_FOURCC_ARGB,
     VA_FOURCC_ABGR,
     VA_FOURCC_A2R10G10B10,
     VA_FOURCC_A2B10G10R10,
     VA_FOURCC_X2R10G10B10,
     VA_FOURCC_X2B10G10R10,
-    VA_FOURCC_AYUV
+    VA_FOURCC_AYUV,
+    VA_FOURCC_Y210,
+    VA_FOURCC_Y410
 };
 
 const uint32_t MediaLibvaCaps::m_jpegSurfaceAttr[m_numJpegSurfaceAttr] =
@@ -101,7 +104,8 @@ const uint32_t MediaLibvaCaps::m_jpegSurfaceAttr[m_numJpegSurfaceAttr] =
     VA_FOURCC_411P,
     VA_FOURCC_422H,
     VA_FOURCC_422V,
-    VA_FOURCC_444P
+    VA_FOURCC_444P,
+    VA_FOURCC_RGBP
 };
 
 const uint32_t MediaLibvaCaps::m_jpegEncSurfaceAttr[m_numJpegEncSurfaceAttr] =
@@ -109,7 +113,8 @@ const uint32_t MediaLibvaCaps::m_jpegEncSurfaceAttr[m_numJpegEncSurfaceAttr] =
     VA_FOURCC_NV12,
     VA_FOURCC_YUY2,
     VA_FOURCC_UYVY,
-    VA_FOURCC_Y800
+    VA_FOURCC_Y800,
+    VA_FOURCC_ABGR
 };
 
 MediaLibvaCaps::MediaLibvaCaps(DDI_MEDIA_CONTEXT *mediaCtx)
@@ -658,18 +663,21 @@ VAStatus MediaLibvaCaps::CreateEncAttributes(
     }
     (*attribList)[attrib.type] = attrib.value;
 
-    attrib.type = VAConfigAttribEncJPEG;
-    VAConfigAttribValEncJPEG jpegAttribVal;
-    jpegAttribVal.bits.arithmatic_coding_mode = 0;
-    jpegAttribVal.bits.progressive_dct_mode = 0;
-    jpegAttribVal.bits.non_interleaved_mode = 0;
-    jpegAttribVal.bits.differential_mode = 0;
-    jpegAttribVal.bits.max_num_components = jpegNumComponent;
-    jpegAttribVal.bits.max_num_scans = 1;
-    jpegAttribVal.bits.max_num_huffman_tables = JPEG_MAX_NUM_HUFF_TABLE_INDEX;
-    jpegAttribVal.bits.max_num_quantization_tables = JPEG_MAX_QUANT_TABLE;
-    attrib.value = jpegAttribVal.value;
-    (*attribList)[attrib.type] = attrib.value;
+    if (profile == VAProfileJPEGBaseline)
+    {
+        attrib.type = VAConfigAttribEncJPEG;
+        VAConfigAttribValEncJPEG jpegAttribVal;
+        jpegAttribVal.bits.arithmatic_coding_mode = 0;
+        jpegAttribVal.bits.progressive_dct_mode = 0;
+        jpegAttribVal.bits.non_interleaved_mode = 0;
+        jpegAttribVal.bits.differential_mode = 0;
+        jpegAttribVal.bits.max_num_components = jpegNumComponent;
+        jpegAttribVal.bits.max_num_scans = 1;
+        jpegAttribVal.bits.max_num_huffman_tables = JPEG_MAX_NUM_HUFF_TABLE_INDEX;
+        jpegAttribVal.bits.max_num_quantization_tables = JPEG_MAX_QUANT_TABLE;
+        attrib.value = jpegAttribVal.value;
+        (*attribList)[attrib.type] = attrib.value;
+    }
 
     attrib.type = VAConfigAttribEncQualityRange;
     if (profile == VAProfileJPEGBaseline)
@@ -753,7 +761,7 @@ VAStatus MediaLibvaCaps::CreateEncAttributes(
     attrib.type = VAConfigAttribEncInterlaced;
     attrib.value = VA_ENC_INTERLACED_NONE;
 #ifndef ANDROID
-    if(IsAvcProfile(profile))
+    if(IsAvcProfile(profile) && (entrypoint != VAEntrypointEncSliceLP))
     {
         attrib.value = VA_ENC_INTERLACED_FIELD;
     }
@@ -786,6 +794,10 @@ VAStatus MediaLibvaCaps::CreateEncAttributes(
         if(IsVp8Profile(profile))
         {
             attrib.value = ENCODE_VP8_NUM_MAX_L0_REF ;
+        }
+        if(IsVp9Profile(profile))
+        {
+            attrib.value = ENCODE_VP9_NUM_MAX_L0_REF;
         }
         if (IsHevcProfile(profile))
         {
@@ -1249,8 +1261,11 @@ VAStatus MediaLibvaCaps::CreateVpAttributes(
                    VA_RT_FORMAT_RGB16 |
                    VA_RT_FORMAT_RGB32;
 
-    if (m_mediaCtx->platform.eRenderCoreFamily == IGFX_GEN9_CORE)
+    if ((m_mediaCtx->platform.eRenderCoreFamily == IGFX_GEN9_CORE) ||
+        (m_mediaCtx->platform.eRenderCoreFamily == IGFX_GEN12_CORE))
+    {
         attrib.value |= VA_RT_FORMAT_RGBP;
+    }
 
     (*attribList)[attrib.type] = attrib.value;
     return status;
@@ -2691,7 +2706,8 @@ VAStatus MediaLibvaCaps::QuerySurfaceAttributes(
         attribs[i].value.value.i = VA_SURFACE_ATTRIB_MEM_TYPE_VA |
             VA_SURFACE_ATTRIB_MEM_TYPE_USER_PTR |
             VA_SURFACE_ATTRIB_MEM_TYPE_KERNEL_DRM |
-            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME;
+            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME |
+            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
         i++;
 
         attribs[i].type = VASurfaceAttribExternalBufferDescriptor;
@@ -2783,6 +2799,14 @@ VAStatus MediaLibvaCaps::QuerySurfaceAttributes(
             attribs[i].flags = VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE;
             attribs[i].value.value.i = VA_FOURCC_AYUV;
             i++;
+
+#if VA_CHECK_VERSION(1, 13, 0)
+            attribs[i].type = VASurfaceAttribPixelFormat;
+            attribs[i].value.type = VAGenericValueTypeInteger;
+            attribs[i].flags = VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE;
+            attribs[i].value.value.i = VA_FOURCC_XYUV;
+            i++;
+#endif
         }
         else if(profile == VAProfileHEVCMain444_10 || profile == VAProfileVP9Profile3)
         {
@@ -2903,7 +2927,8 @@ VAStatus MediaLibvaCaps::QuerySurfaceAttributes(
         attribs[i].value.value.i = VA_SURFACE_ATTRIB_MEM_TYPE_VA |
             VA_SURFACE_ATTRIB_MEM_TYPE_USER_PTR |
             VA_SURFACE_ATTRIB_MEM_TYPE_KERNEL_DRM |
-            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME;
+            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME |
+            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
         i++;
     }
     else if(entrypoint == VAEntrypointEncSlice || entrypoint == VAEntrypointEncSliceLP || entrypoint == VAEntrypointEncPicture || entrypoint == VAEntrypointFEI)
@@ -3035,7 +3060,8 @@ VAStatus MediaLibvaCaps::QuerySurfaceAttributes(
         attribs[i].value.value.i = VA_SURFACE_ATTRIB_MEM_TYPE_VA |
             VA_SURFACE_ATTRIB_MEM_TYPE_USER_PTR |
             VA_SURFACE_ATTRIB_MEM_TYPE_KERNEL_DRM |
-            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME;
+            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME |
+            VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
         i++;
     }
     else
@@ -3056,6 +3082,58 @@ VAStatus MediaLibvaCaps::QuerySurfaceAttributes(
 
     MOS_FreeMemory(attribs);
     return status;
+}
+    
+VAStatus MediaLibvaCaps::QueryDisplayAttributes(
+            VADisplayAttribute *attribList,
+            int32_t *numAttribs)
+{
+    DDI_CHK_NULL(attribList, "Null attribList", VA_STATUS_ERROR_INVALID_PARAMETER);
+    DDI_CHK_NULL(numAttribs, "Null num_attribs", VA_STATUS_ERROR_INVALID_PARAMETER);
+    VADisplayAttribute * attrib = attribList;
+    *numAttribs = 0;
+
+    attrib->type = VADisplayAttribCopy;
+    (*numAttribs) ++;
+#if VA_CHECK_VERSION(1, 15, 0)
+    attrib ++;
+
+    attrib->type = VADisplayPCIID;
+    (*numAttribs) ++;
+#endif
+
+    return GetDisplayAttributes(attribList, *numAttribs);
+}
+
+VAStatus MediaLibvaCaps::GetDisplayAttributes(
+            VADisplayAttribute *attribList,
+            int32_t numAttribs)
+{
+    DDI_CHK_NULL(attribList, "Null attribList", VA_STATUS_ERROR_INVALID_PARAMETER);
+    for(auto i = 0; i < numAttribs; i ++)
+    {
+        switch(attribList->type)
+        {
+            case VADisplayAttribCopy:
+                attribList->min_value = attribList->value = attribList->max_value = 0;
+                attribList->flags = VA_DISPLAY_ATTRIB_GETTABLE;
+                break;
+#if VA_CHECK_VERSION(1, 15, 0)
+            case VADisplayPCIID:
+                attribList->min_value = attribList->value = attribList->max_value = (m_mediaCtx->iDeviceId & 0xffff) | 0x80860000;
+                attribList->flags = VA_DISPLAY_ATTRIB_GETTABLE;
+                break;
+#endif
+            default:
+                attribList->min_value = VA_ATTRIB_NOT_SUPPORTED;
+                attribList->max_value = VA_ATTRIB_NOT_SUPPORTED;
+                attribList->value = VA_ATTRIB_NOT_SUPPORTED;
+                attribList->flags = VA_DISPLAY_ATTRIB_NOT_SUPPORTED;
+                break;
+        }
+        attribList ++;
+    }
+    return VA_STATUS_SUCCESS;
 }
 
 bool MediaLibvaCaps::IsVc1Profile(VAProfile profile)
@@ -3428,7 +3506,9 @@ GMM_RESOURCE_FORMAT MediaLibvaCaps::ConvertMediaFmtToGmmFmt(
         case Media_Format_P010       : return GMM_FORMAT_P010_TYPE;
         case Media_Format_P012       : return GMM_FORMAT_P016_TYPE;
         case Media_Format_P016       : return GMM_FORMAT_P016_TYPE;
+        case Media_Format_Y210       : return GMM_FORMAT_Y210_TYPE;
         case Media_Format_Y216       : return GMM_FORMAT_Y216_TYPE;
+        case Media_Format_Y410       : return GMM_FORMAT_Y410_TYPE;
         case Media_Format_Y416       : return GMM_FORMAT_Y416_TYPE;
         case Media_Format_R10G10B10A2: return GMM_FORMAT_R10G10B10A2_UNORM_TYPE;
         case Media_Format_B10G10R10A2: return GMM_FORMAT_B10G10R10A2_UNORM_TYPE;
@@ -3437,6 +3517,9 @@ GMM_RESOURCE_FORMAT MediaLibvaCaps::ConvertMediaFmtToGmmFmt(
 #if VA_CHECK_VERSION(1, 9, 0)
         case Media_Format_Y212       : return GMM_FORMAT_Y212_TYPE;
         case Media_Format_Y412       : return GMM_FORMAT_Y412_TYPE;
+#endif
+#if VA_CHECK_VERSION(1, 13, 0)
+        case Media_Format_XYUV       : return GMM_FORMAT_AYUV_TYPE;
 #endif
         default                      : return GMM_FORMAT_INVALID;
     }
@@ -3459,6 +3542,9 @@ GMM_RESOURCE_FORMAT MediaLibvaCaps::ConvertFourccToGmmFmt(uint32_t fourcc)
         case VA_FOURCC_BGRP   : return GMM_FORMAT_BGRP;
         case VA_FOURCC_RGB565 : return GMM_FORMAT_B5G6R5_UNORM_TYPE;
         case VA_FOURCC_AYUV   : return GMM_FORMAT_AYUV_TYPE;
+#if VA_CHECK_VERSION(1, 13, 0)
+        case VA_FOURCC_XYUV   : return GMM_FORMAT_AYUV_TYPE;
+#endif
         case VA_FOURCC_NV12   : return GMM_FORMAT_NV12_TYPE;
         case VA_FOURCC_NV21   : return GMM_FORMAT_NV21_TYPE;
         case VA_FOURCC_YUY2   : return GMM_FORMAT_YUY2;
@@ -3643,4 +3729,100 @@ MediaLibvaCaps * MediaLibvaCaps::CreateMediaLibvaCaps(DDI_MEDIA_CONTEXT *mediaCt
     {
         return nullptr;
     }
+}
+
+VAStatus MediaLibvaCaps::GetSurfaceModifier(DDI_MEDIA_SURFACE* mediaSurface, uint64_t &modifier)
+{
+    DDI_CHK_NULL(mediaSurface,                   "nullptr mediaSurface",                   VA_STATUS_ERROR_INVALID_SURFACE);
+    DDI_CHK_NULL(mediaSurface->bo,               "nullptr mediaSurface->bo",               VA_STATUS_ERROR_INVALID_SURFACE);
+    DDI_CHK_NULL(mediaSurface->pGmmResourceInfo, "nullptr mediaSurface->pGmmResourceInfo", VA_STATUS_ERROR_INVALID_SURFACE);
+    GMM_TILE_TYPE  gmmTileType = mediaSurface->pGmmResourceInfo->GetTileType();
+    GMM_RESOURCE_FLAG       GmmFlags    = {0};
+    GmmFlags = mediaSurface->pGmmResourceInfo->GetResFlags();
+
+    bool                    bMmcEnabled = false;
+    if ((GmmFlags.Gpu.MMC               ||
+        GmmFlags.Gpu.CCS)               &&
+        (GmmFlags.Info.MediaCompressed ||
+         GmmFlags.Info.RenderCompressed))
+    {
+        bMmcEnabled = true;
+    }
+    else
+    {
+        bMmcEnabled = false;
+    }
+
+    switch(gmmTileType)
+    {
+        case GMM_TILED_Y:
+            if (m_mediaCtx->m_auxTableMgr && bMmcEnabled)
+            {
+                modifier = GmmFlags.Info.MediaCompressed ? I915_FORMAT_MOD_Y_TILED_GEN12_MC_CCS :
+-                 (GmmFlags.Info.RenderCompressed ? I915_FORMAT_MOD_Y_TILED_GEN12_RC_CCS : I915_FORMAT_MOD_Y_TILED);
+            }
+            else
+            {
+                modifier = I915_FORMAT_MOD_Y_TILED;
+            }
+            break;
+        case GMM_TILED_X:
+            modifier = I915_FORMAT_MOD_X_TILED;
+            break;
+        case GMM_NOT_TILED:
+            modifier = DRM_FORMAT_MOD_NONE;
+            break;
+        default:
+            //handle other possible tile format
+            if(I915_TILING_Y == mediaSurface->TileType)
+            {
+                modifier = GmmFlags.Info.MediaCompressed ? I915_FORMAT_MOD_Y_TILED_GEN12_MC_CCS :
+-                 (GmmFlags.Info.RenderCompressed ? I915_FORMAT_MOD_Y_TILED_GEN12_RC_CCS : I915_FORMAT_MOD_Y_TILED);
+            }
+            else
+            {
+                modifier = DRM_FORMAT_MOD_NONE;
+            }
+            break;
+
+    }
+    return VA_STATUS_SUCCESS;
+}
+
+VAStatus MediaLibvaCaps::SetExternalSurfaceTileFormat(DDI_MEDIA_SURFACE* mediaSurface,
+                                                      uint32_t &tileformat, bool &bMemCompEnable, bool &bMemCompRC)
+{
+    DDI_CHK_NULL(mediaSurface,                     "nullptr mediaSurface",                     VA_STATUS_ERROR_INVALID_SURFACE);
+    DDI_CHK_NULL(mediaSurface->pSurfDesc,          "nullptr mediaSurface->pSurfDesc",          VA_STATUS_ERROR_INVALID_SURFACE);
+
+    switch (mediaSurface->pSurfDesc->modifier)
+    {
+        case DRM_FORMAT_MOD_LINEAR:
+            tileformat = I915_TILING_NONE;
+            bMemCompEnable = false;
+            break;
+        case I915_FORMAT_MOD_X_TILED:
+            tileformat = I915_TILING_X;
+            bMemCompEnable = false;
+            break;
+        case I915_FORMAT_MOD_Y_TILED:
+        case I915_FORMAT_MOD_Yf_TILED:
+            tileformat = I915_TILING_Y;
+            bMemCompEnable = false;
+            break;
+        case I915_FORMAT_MOD_Y_TILED_GEN12_RC_CCS:
+            tileformat = I915_TILING_Y;
+            bMemCompEnable = true;
+            bMemCompRC = true;
+            break;
+        case I915_FORMAT_MOD_Y_TILED_GEN12_MC_CCS:
+            tileformat = I915_TILING_Y;
+            bMemCompEnable = true;
+            bMemCompRC = false;
+            break;
+        default:
+            return VA_STATUS_ERROR_INVALID_SURFACE;
+    }
+
+    return VA_STATUS_SUCCESS;
 }

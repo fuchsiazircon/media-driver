@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2011-2021, Intel Corporation
+* Copyright (c) 2011-2022, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -30,12 +30,12 @@
 //!           surface dumper, hw state dumper, perf counter dumper, and render
 //!           parameter dumper
 //!
+#include "vphal_debug.h"
 #if (_DEBUG || _RELEASE_INTERNAL)
 #include <stdio.h>
 #include "vphal.h"
 #include "mhw_vebox.h"
 #include "mos_os.h"
-#include "vphal_debug.h"
 
 #include "vphal_render_vebox_base.h"
 
@@ -133,6 +133,7 @@ MOS_STATUS VphalSurfaceDumper::GetPlaneDefs(
     case Format_IRW7:
     case Format_RAW:
     case Format_Y8:
+    case Format_R8UN:
         *pdwNumPlanes = 1;
 
         pPlanes[0].dwWidth  = pSurface->dwWidth;
@@ -154,6 +155,7 @@ MOS_STATUS VphalSurfaceDumper::GetPlaneDefs(
     case Format_IRW3:
     case Format_V8U8:
     case Format_R16F:
+    case Format_R16UN:
     case Format_Y16S:
     case Format_Y16U:
         *pdwNumPlanes = 1;
@@ -395,9 +397,12 @@ MOS_STATUS VphalSurfaceDumper::GetPlaneDefs(
         break;
 
     default:
-        VPHAL_DEBUG_ASSERTMESSAGE("Format '%d' not supported.", pSurface->Format);
-        eStatus = MOS_STATUS_UNKNOWN;
-        goto finish;
+        VPHAL_DEBUG_NORMALMESSAGE("input format is unclear for driver, using default 1 plane setting");
+        *pdwNumPlanes = 1;
+        pPlanes[0].dwWidth = pSurface->dwWidth;
+        pPlanes[0].dwHeight = pSurface->dwHeight;
+        pPlanes[0].dwPitch = pSurface->dwPitch;
+        break;
     }
 
     // For Deswizzled surfaces, Mos_Specific_LockResource() already do the de-padding between Y and UV surf. 
@@ -467,7 +472,6 @@ MOS_STATUS VphalSurfaceDumper::GetPlaneDefs(
                    (pPlanes[2].dwWidth * pPlanes[2].dwHeight);
     }
 
-finish:
     return eStatus;
 }
 
@@ -508,7 +512,7 @@ MOS_STATUS VphalSurfaceDumper::DumpSurfaceToFile(
     bool                                enableAuxDump;
     bool                                enablePlaneDump = false;
     PMOS_RESOURCE                       pLockedResource = nullptr;
-
+    PVPHAL_SURFACE                      temp2DSurfForCopy = nullptr;
     VPHAL_DEBUG_ASSERT(pSurface);
     VPHAL_DEBUG_ASSERT(pOsInterface);
     VPHAL_DEBUG_ASSERT(psPathPrefix);
@@ -566,11 +570,11 @@ MOS_STATUS VphalSurfaceDumper::DumpSurfaceToFile(
         {
             bool bAllocated;
 
-            PVPHAL_SURFACE m_temp2DSurfForCopy = (PVPHAL_SURFACE)MOS_AllocAndZeroMemory(sizeof(VPHAL_SURFACE));
-
+            temp2DSurfForCopy = (PVPHAL_SURFACE)MOS_AllocAndZeroMemory(sizeof(VPHAL_SURFACE));
+            VPHAL_DEBUG_CHK_NULL(temp2DSurfForCopy);
             VPHAL_RENDER_CHK_STATUS(VpHal_ReAllocateSurface(
                 pOsInterface,
-                m_temp2DSurfForCopy,
+                temp2DSurfForCopy,
                 "Temp2DSurfForSurfDumper",
                 pSurface->Format,
                 MOS_GFXRES_2D,
@@ -584,18 +588,18 @@ MOS_STATUS VphalSurfaceDumper::DumpSurfaceToFile(
             m_osInterface->pfnDoubleBufferCopyResource(
                 m_osInterface,
                 &pSurface->OsResource,
-                &m_temp2DSurfForCopy->OsResource,
+                &temp2DSurfForCopy->OsResource,
                 false);
 
             pData = (uint8_t *)pOsInterface->pfnLockResource(
                 pOsInterface,
-                &m_temp2DSurfForCopy->OsResource,
+                &temp2DSurfForCopy->OsResource,
                 &LockFlags);
-            pLockedResource = &m_temp2DSurfForCopy->OsResource;
+            pLockedResource = &temp2DSurfForCopy->OsResource;
 
             // get plane definitions
             VPHAL_DEBUG_CHK_STATUS(GetPlaneDefs(
-                m_temp2DSurfForCopy,
+                temp2DSurfForCopy,
                 planes,
                 &dwNumPlanes,
                 &dwSize,
@@ -613,15 +617,11 @@ MOS_STATUS VphalSurfaceDumper::DumpSurfaceToFile(
         VPHAL_DEBUG_CHK_NULL(pData);
 
         // Write error to user feauture key
-        MOS_ZeroMemory(&UserFeatureWriteData, sizeof(UserFeatureWriteData));
-        UserFeatureWriteData.Value.u32Data  = 1;
-        UserFeatureWriteData.ValueID        = __VPHAL_DBG_SURF_DUMPER_RESOURCE_LOCK_ID;
-
-        eStatus = MOS_UserFeature_WriteValues_ID(
-            nullptr,
-            &UserFeatureWriteData,
+        eStatus = ReportUserSettingForDebug(
+            m_userSettingPtr,
+            __VPHAL_DBG_SURF_DUMPER_RESOURCE_LOCK,
             1,
-            pOsInterface->pOsContext);
+            MediaUserSetting::Group::Device);
 
         VPHAL_DEBUG_ASSERT(eStatus == MOS_STATUS_SUCCESS);
         isSurfaceLocked = true;
@@ -703,7 +703,7 @@ MOS_STATUS VphalSurfaceDumper::DumpSurfaceToFile(
 
                 VphalDumperTool::GetOsFilePath(sPlanePath, sPlaneOsPath);
 
-                VPHAL_DEBUG_CHK_STATUS(MOS_WriteFileFromPtr(sPlaneOsPath, pDst + dstPlaneOffset[j], dstPlaneOffset[j + 1]));
+                VPHAL_DEBUG_CHK_STATUS(MosUtilities::MosWriteFileFromPtr(sPlaneOsPath, pDst + dstPlaneOffset[j], dstPlaneOffset[j + 1]));
             }
             else
             {
@@ -712,7 +712,7 @@ MOS_STATUS VphalSurfaceDumper::DumpSurfaceToFile(
         }
     }
 
-    VPHAL_DEBUG_CHK_STATUS(MOS_WriteFileFromPtr(sOsPath, pDst, dwSize));
+    VPHAL_DEBUG_CHK_STATUS(MosUtilities::MosWriteFileFromPtr(sOsPath, pDst, dwSize));
 
 #if !EMUL
     // Dump Aux surface data
@@ -772,7 +772,7 @@ MOS_STATUS VphalSurfaceDumper::DumpSurfaceToFile(
             auxDataY,
             auxSizeY);
 
-        VPHAL_DEBUG_CHK_STATUS(MOS_WriteFileFromPtr(sOsPath, pDstAux, auxSizeY));
+        VPHAL_DEBUG_CHK_STATUS(MosUtilities::MosWriteFileFromPtr(sOsPath, pDstAux, auxSizeY));
         MOS_SafeFreeMemory(pDstAux);
 
         if (auxSizeUV && isPlanar)
@@ -800,7 +800,7 @@ MOS_STATUS VphalSurfaceDumper::DumpSurfaceToFile(
                 auxDataUV,
                 auxSizeUV);
 
-            VPHAL_DEBUG_CHK_STATUS(MOS_WriteFileFromPtr(sOsPath, pDstUVAux, auxSizeUV));
+            VPHAL_DEBUG_CHK_STATUS(MosUtilities::MosWriteFileFromPtr(sOsPath, pDstUVAux, auxSizeUV));
             MOS_SafeFreeMemory(pDstUVAux);
         }
     }
@@ -814,6 +814,16 @@ finish:
         eStatus = (MOS_STATUS)pOsInterface->pfnUnlockResource(pOsInterface, pLockedResource);
         VPHAL_DEBUG_ASSERT(eStatus == MOS_STATUS_SUCCESS);
     }
+    if (temp2DSurfForCopy)
+    {
+        MOS_GFXRES_FREE_FLAGS resFreeFlags = {0};
+        if (IsSyncFreeNeededForMMCSurface(temp2DSurfForCopy, pOsInterface))
+        {
+            resFreeFlags.SynchronousDestroy = 1;
+        }
+        pOsInterface->pfnFreeResourceWithFlag(pOsInterface, &(temp2DSurfForCopy->OsResource), resFreeFlags.Value);
+    }
+    MOS_SafeFreeMemory(temp2DSurfForCopy);
 
     return eStatus;
 }
@@ -1422,7 +1432,7 @@ MOS_STATUS VphalHwStateDumper::DumpBinaryStruct(
     lSize            = lLastFieldOffset + lLastFieldSize;
 
     VphalDumperTool::GetOsFilePath(pcOutFileName, pcTargetFileName);
-    VPHAL_DEBUG_CHK_STATUS(MOS_WriteFileFromPtr(pcTargetFileName, pvStructToDump, lSize));
+    VPHAL_DEBUG_CHK_STATUS(MosUtilities::MosWriteFileFromPtr(pcTargetFileName, pvStructToDump, lSize));
 
 finish:
     MOS_SafeFreeMemory(pcOutFileName);
@@ -1594,7 +1604,7 @@ MOS_STATUS VphalHwStateDumper::DumpGshBinary(
         goto finish;
     }
     dwSizeMS = (uint32_t)iStrLen;
-    VPHAL_DEBUG_CHK_STATUS(MOS_WriteFileFromPtr(pcTargetFileName,
+    VPHAL_DEBUG_CHK_STATUS(MosUtilities::MosWriteFileFromPtr(pcTargetFileName,
                                                     pcOutContents,
                                                     dwSizeMS));
 
@@ -1676,7 +1686,7 @@ MOS_STATUS VphalHwStateDumper::DumpSshBinary(
         goto finish;
     }
     dwSizeMS = (uint32_t)iStrLen;
-    VPHAL_DEBUG_CHK_STATUS(MOS_WriteFileFromPtr(pcTargetFileName,
+    VPHAL_DEBUG_CHK_STATUS(MosUtilities::MosWriteFileFromPtr(pcTargetFileName,
                                                     pcOutContents,
                                                     dwSizeMS));
 
@@ -2102,58 +2112,46 @@ finish:
 void VphalSurfaceDumper::GetSurfaceDumpSpec()
 {
     MOS_STATUS                      eStatus = MOS_STATUS_SUCCESS;
-    MOS_USER_FEATURE_VALUE_DATA     UserFeatureData;
-    bool                            bDumpEnabled;
-    char                            cStringData[MOS_USER_CONTROL_MAX_DATA_SIZE];
     char                            pcDumpLocData[VPHAL_DBG_SURF_DUMP_MAX_DATA_LEN];
     VPHAL_DBG_SURF_DUMP_SPEC        *pDumpSpec = &m_dumpSpec;
+    MediaUserSetting::Value         outValue;
 
     pDumpSpec->uiStartFrame    = 0xFFFFFFFF;
     pDumpSpec->uiEndFrame      = 0;
     pDumpSpec->pcOutputPath[0] = '\0';
     pcDumpLocData[0]           = '\0';
-    bDumpEnabled               = false;
 
     // Get start frame
     // if start frame is not got assign a default value of 0
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_SURF_DUMP_START_FRAME_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    pDumpSpec->uiStartFrame = UserFeatureData.u32Data;
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        pDumpSpec->uiStartFrame,
+        __VPHAL_DBG_SURF_DUMP_START_FRAME_KEY_NAME,
+        MediaUserSetting::Group::Device);
 
     // Get end frame
     // if end frame is not got assign a default value of max
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_SURF_DUMP_END_FRAME_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    pDumpSpec->uiEndFrame = UserFeatureData.u32Data;
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        pDumpSpec->uiEndFrame,
+        __VPHAL_DBG_SURF_DUMP_END_FRAME_KEY_NAME,
+        MediaUserSetting::Group::Device);
 
     // Get out file path
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    UserFeatureData.StringData.pStringData = cStringData;
-    UserFeatureData.StringData.uMaxSize    = MOS_USER_CONTROL_MAX_DATA_SIZE;
-    UserFeatureData.StringData.uSize       = 0;    //set the default value. 0 is empty buffer.
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        outValue,
+        __VPHAL_DBG_SURF_DUMP_OUTFILE_KEY_NAME,
+        MediaUserSetting::Group::Device);
 
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_SURF_DUMP_OUTFILE_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-
-    if (UserFeatureData.StringData.uSize > 0)
+    if (outValue.ConstString().size() > 0 && outValue.ConstString().size() < MOS_USER_CONTROL_MAX_DATA_SIZE)
     {
         // Copy the Output path
         MOS_SecureMemcpy(
             pDumpSpec->pcOutputPath,
             MAX_PATH,
-            UserFeatureData.StringData.pStringData,
-            UserFeatureData.StringData.uSize);
+            outValue.ConstString().c_str(),
+            outValue.ConstString().size());
     }
 #if !defined(LINUX) && !defined(ANDROID)
     else
@@ -2164,7 +2162,6 @@ void VphalSurfaceDumper::GetSurfaceDumpSpec()
         if (SUCCEEDED(GetDriverPersistentStorageLocation(vphalDumpFilePath)))
         {
             std::string m_outputFilePath;
-            MOS_USER_FEATURE_VALUE_WRITE_DATA userFeatureWriteData;
 
             m_outputFilePath = vphalDumpFilePath.c_str();
             m_outputFilePath.append(VPHAL_DBG_DUMP_OUTPUT_FOLDER);
@@ -2176,63 +2173,45 @@ void VphalSurfaceDumper::GetSurfaceDumpSpec()
                 m_outputFilePath.c_str(),
                 m_outputFilePath.size());
 
-            MOS_ZeroMemory(&userFeatureWriteData, sizeof(userFeatureWriteData));
-            userFeatureWriteData.Value.StringData.pStringData = cStringData;
-            userFeatureWriteData.Value.StringData.pStringData = const_cast<char *>(m_outputFilePath.c_str());
-            userFeatureWriteData.Value.StringData.uSize       = m_outputFilePath.size();
-            userFeatureWriteData.ValueID                      = __VPHAL_DBG_DUMP_OUTPUT_DIRECTORY_ID;
-            MOS_UserFeature_WriteValues_ID(NULL, &userFeatureWriteData, 1, m_osInterface->pOsContext);
+            ReportUserSettingForDebug(m_userSettingPtr, __VPHAL_DBG_DUMP_OUTPUT_DIRECTORY, m_outputFilePath, MediaUserSetting::Group::Sequence);
         }
     }
 #endif
 
     // Get dump locations
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    UserFeatureData.StringData.pStringData = cStringData;
-    UserFeatureData.StringData.uMaxSize    = MOS_USER_CONTROL_MAX_DATA_SIZE;
-    UserFeatureData.StringData.uSize       = 0;    //set the default value. 0 is empty buffer.
-
-    MOS_CHK_STATUS_SAFE(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_SURF_DUMP_LOCATION_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    if (UserFeatureData.StringData.uSize > 0)
+    outValue = "";
+    eStatus = ReadUserSettingForDebug(
+        m_userSettingPtr,
+        outValue,
+        __VPHAL_DBG_SURF_DUMP_LOCATION_KEY_NAME,
+        MediaUserSetting::Group::Device);
+    if (outValue.ConstString().size() > 0 && outValue.ConstString().size() < MOS_USER_CONTROL_MAX_DATA_SIZE
+        && pDumpSpec->pcOutputPath[0] != '\0')
     {
-        bDumpEnabled =  ((pDumpSpec->pcOutputPath[0] != '\0') &&
-                         (UserFeatureData.StringData.pStringData[0] != '\0'));
-    }
-
-    if (bDumpEnabled)
-    {
-        VPHAL_DEBUG_CHK_STATUS(ProcessDumpLocations(
-            UserFeatureData.StringData.pStringData));
+        VPHAL_DEBUG_CHK_STATUS(ProcessDumpLocations(const_cast<char*>(outValue.ConstString().c_str())));
     }
 
     // Get enableAuxDump
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_SURF_DUMP_ENABLE_AUX_DUMP_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    pDumpSpec->enableAuxDump = UserFeatureData.u32Data;
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        pDumpSpec->enableAuxDump,
+        __VPHAL_DBG_SURF_DUMP_ENABLE_AUX_DUMP,
+        MediaUserSetting::Group::Device);
 
     // Get plane dump enabled flag
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        pDumpSpec->enablePlaneDump,
         __VPHAL_DBG_SURF_DUMPER_ENABLE_PLANE_DUMP,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    pDumpSpec->enablePlaneDump = UserFeatureData.u32Data;
+        MediaUserSetting::Group::Device);
 
 finish:
-    if ((eStatus != MOS_STATUS_SUCCESS) || (!bDumpEnabled))
+    if ((eStatus != MOS_STATUS_SUCCESS) || pDumpSpec->pcOutputPath[0] == '\0')
     {
         pDumpSpec->uiStartFrame = 1;
         pDumpSpec->uiEndFrame   = 0;
     }
+    return;
 }
 
 MOS_STATUS VphalHwStateDumper::ProcessDumpStateLocations(
@@ -2462,58 +2441,59 @@ finish:
 void VphalHwStateDumper::GetStateDumpSpec()
 {
     MOS_STATUS                      eStatus = MOS_STATUS_SUCCESS;
-    MOS_USER_FEATURE_VALUE_DATA     UserFeatureData;
-    PMOS_USER_FEATURE_VALUE_DATA    pUserFeatureData = &UserFeatureData;
-    bool                            bDumpEnabled;
     char                            pcDumpLocData[VPHAL_DBG_SURF_DUMP_MAX_DATA_LEN];
-    char                            cStringData[MOS_USER_CONTROL_MAX_DATA_SIZE];
     VPHAL_DBG_DUMP_SPEC             *pDumpSpec = &m_dumpSpec;
+    MediaUserSetting::Value         outValue;
 
     pDumpSpec->uiStartFrame    = 0xFFFFFFFF;
     pDumpSpec->uiEndFrame      = 0;
     pDumpSpec->pcOutputPath[0] = '\0';
     pcDumpLocData[0]           = '\0';
-    bDumpEnabled               = false;
+
+    // Get enableStateDump
+    // when enableStateDump = true will enable State dump, use the same outputfile path and dump locations as surface dump
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        pDumpSpec->enableStateDump,
+        __VPHAL_DBG_STATE_DUMP_ENABLE,
+        MediaUserSetting::Group::Device);
+
+    if (pDumpSpec->enableStateDump == false)
+    {
+        goto finish;
+    }
 
     // Get start frame
     // if start frame is not got assign a default value of 0
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_STATE_DUMP_START_FRAME_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    pDumpSpec->uiStartFrame = UserFeatureData.u32Data;
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        pDumpSpec->uiStartFrame,
+        __VPHAL_DBG_SURF_DUMP_START_FRAME_KEY_NAME,
+        MediaUserSetting::Group::Device);
 
     // Get end frame
     // if end frame is not got assign a default value of max
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_STATE_DUMP_END_FRAME_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    pDumpSpec->uiEndFrame = UserFeatureData.u32Data;
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        pDumpSpec->uiEndFrame,
+        __VPHAL_DBG_SURF_DUMP_END_FRAME_KEY_NAME,
+        MediaUserSetting::Group::Device);
 
     // Get out file path
-    UserFeatureData.StringData.pStringData = cStringData;
-    UserFeatureData.StringData.uMaxSize    = MOS_USER_CONTROL_MAX_DATA_SIZE;
-    UserFeatureData.StringData.uSize       = 0;    // set the default value. 0 is empty buffer.
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        outValue,
+        __VPHAL_DBG_SURF_DUMP_OUTFILE_KEY_NAME,
+        MediaUserSetting::Group::Device);
 
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_STATE_DUMP_OUTFILE_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-
-    if (pUserFeatureData->StringData.uSize > 0)
+    if (outValue.ConstString().size() > 0 && outValue.ConstString().size() < MOS_USER_CONTROL_MAX_DATA_SIZE)
     {
         // Copy the Output path
         MOS_SecureMemcpy(
             pDumpSpec->pcOutputPath,
             MAX_PATH,
-            pUserFeatureData->StringData.pStringData,
-            pUserFeatureData->StringData.uSize);
+            outValue.ConstString().c_str(),
+            outValue.ConstString().size());
     }
 #if !defined(LINUX) && !defined(ANDROID)
     else
@@ -2524,7 +2504,6 @@ void VphalHwStateDumper::GetStateDumpSpec()
         if (SUCCEEDED(GetDriverPersistentStorageLocation(vphalDumpFilePath)))
         {
             std::string m_outputFilePath;
-            MOS_USER_FEATURE_VALUE_WRITE_DATA userFeatureWriteData;
 
             m_outputFilePath = vphalDumpFilePath.c_str();
             m_outputFilePath.append(VPHAL_DBG_DUMP_OUTPUT_FOLDER);
@@ -2536,50 +2515,63 @@ void VphalHwStateDumper::GetStateDumpSpec()
                 m_outputFilePath.c_str(),
                 m_outputFilePath.size());
 
-            MOS_ZeroMemory(&userFeatureWriteData, sizeof(userFeatureWriteData));
-            userFeatureWriteData.Value.StringData.pStringData = cStringData;
-            userFeatureWriteData.Value.StringData.pStringData = const_cast<char *>(m_outputFilePath.c_str());
-            userFeatureWriteData.Value.StringData.uSize       = m_outputFilePath.size();
-            userFeatureWriteData.ValueID                      = __VPHAL_DBG_DUMP_OUTPUT_DIRECTORY_ID;
-            MOS_UserFeature_WriteValues_ID(NULL, &userFeatureWriteData, 1, m_osInterface->pOsContext);
+            ReportUserSettingForDebug(m_userSettingPtr, __VPHAL_DBG_DUMP_OUTPUT_DIRECTORY, m_outputFilePath, MediaUserSetting::Group::Sequence);
         }
     }
 #endif
 
     // Get dump locations
-    UserFeatureData.StringData.pStringData = cStringData;
-    UserFeatureData.StringData.uMaxSize    = MOS_USER_CONTROL_MAX_DATA_SIZE;
-    UserFeatureData.StringData.uSize       = 0;    // set the default value. 0 is empty buffer.
+    outValue = "";
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        outValue,
+        __VPHAL_DBG_SURF_DUMP_LOCATION_KEY_NAME,
+        MediaUserSetting::Group::Device);
 
-    MOS_CHK_STATUS_SAFE(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_STATE_DUMP_LOCATION_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-
-    if (pUserFeatureData->StringData.uSize > 0)
+    if (outValue.ConstString().size() > 0 && outValue.ConstString().size() < MOS_USER_CONTROL_MAX_DATA_SIZE
+        && pDumpSpec->pcOutputPath[0] != '\0')
     {
-        bDumpEnabled =  ((pDumpSpec->pcOutputPath[0] != '\0') &&
-                         (pUserFeatureData->StringData.pStringData[0] != '\0'));
-    }
-
-    if (bDumpEnabled)
-    {
-        VPHAL_DEBUG_CHK_STATUS(ProcessDumpStateLocations(
-            pUserFeatureData->StringData.pStringData));
+        VPHAL_DEBUG_CHK_STATUS(ProcessDumpStateLocations(const_cast<char *>(outValue.ConstString().c_str())));
     }
 
 finish:
-    if ((eStatus != MOS_STATUS_SUCCESS) || (!bDumpEnabled))
+    if ((eStatus != MOS_STATUS_SUCCESS) || (pDumpSpec->pcOutputPath[0] == '\0'))
     {
         pDumpSpec->uiStartFrame = 1;
         pDumpSpec->uiEndFrame   = 0;
+    }
+    return;
+}
+
+VphalSurfaceDumper::VphalSurfaceDumper(PMOS_INTERFACE pOsInterface) :
+    m_dumpSpec(),
+    m_osInterface(pOsInterface)
+{
+    if (m_osInterface)
+    {
+        m_userSettingPtr = m_osInterface->pfnGetUserSettingInstance(m_osInterface);
     }
 }
 
 VphalSurfaceDumper::~VphalSurfaceDumper()
 {
     MOS_SafeFreeMemory(m_dumpSpec.pDumpLocations);
+}
+
+VphalHwStateDumper::VphalHwStateDumper(PRENDERHAL_INTERFACE pRenderHal) :
+    m_dumpSpec(),
+    iDebugStage(0),
+    iPhase(0),
+    m_renderHal(pRenderHal),
+    m_osInterface(pRenderHal->pOsInterface),
+    m_hwSizes(pRenderHal->pHwSizes),
+    m_stateHeap(pRenderHal->pStateHeap),
+    m_stateHeapSettings(&pRenderHal->StateHeapSettings)
+{
+    if (m_osInterface)
+    {
+        m_userSettingPtr = m_osInterface->pfnGetUserSettingInstance(m_osInterface);
+    }
 }
 
 VphalHwStateDumper::~VphalHwStateDumper()
@@ -2619,7 +2611,6 @@ MOS_STATUS VphalSurfaceDumper::DumpSurface(
     uint32_t                        uiCounter,
     uint32_t                        Location)
 {
-    MOS_USER_FEATURE_VALUE_DATA UserFeatureData;
     int32_t VphalSurfDumpManualTrigger = VPHAL_DBG_SURF_DUMP_MANUAL_TRIGGER_DEFAULT_NOT_SET;
 
     MOS_STATUS                 eStatus;
@@ -2659,13 +2650,11 @@ MOS_STATUS VphalSurfaceDumper::DumpSurface(
     }
 
     // Get if manual triggered build
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_SURF_DUMP_MANUAL_TRIGGER_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext);
-    VphalSurfDumpManualTrigger = UserFeatureData.u32Data;
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        VphalSurfDumpManualTrigger,
+        __VPHAL_DBG_SURF_DUMP_MANUAL_TRIGGER_KEY_NAME,
+        MediaUserSetting::Group::Device);
 
     if (VphalSurfDumpManualTrigger != VPHAL_DBG_SURF_DUMP_MANUAL_TRIGGER_DEFAULT_NOT_SET)
     {
@@ -3106,55 +3095,44 @@ finish:
 void VphalParameterDumper::GetParametersDumpSpec()
 {
     MOS_STATUS                      eStatus = MOS_STATUS_SUCCESS;
-    MOS_USER_FEATURE_VALUE_DATA     UserFeatureData;
     bool                            bDumpEnabled;
-    char                            cStringData[MOS_USER_CONTROL_MAX_DATA_SIZE];
     VPHAL_DBG_PARAMS_DUMP_SPEC      *pDumpSpec = &m_dumpSpec;
+    MediaUserSetting::Value         outValue;
 
     pDumpSpec->uiStartFrame       = 0xFFFFFFFF;
     pDumpSpec->uiEndFrame         = 0;
     pDumpSpec->outFileLocation[0] = '\0';
-    cStringData[0]                = '\0';
     bDumpEnabled                  = false;
     // Get start frame
     // if start frame is not got assign a default value of 0
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_PARAM_DUMP_START_FRAME_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    pDumpSpec->uiStartFrame = UserFeatureData.u32Data;
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        pDumpSpec->uiStartFrame,
+        __VPHAL_DBG_PARAM_DUMP_START_FRAME_KEY_NAME,
+        MediaUserSetting::Group::Sequence);
 
     // Get end frame
     // if end frame is not got assign a default value of max
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_PARAM_DUMP_END_FRAME_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    pDumpSpec->uiEndFrame = UserFeatureData.u32Data;
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        pDumpSpec->uiEndFrame,
+        __VPHAL_DBG_PARAM_DUMP_END_FRAME_KEY_NAME,
+        MediaUserSetting::Group::Sequence);
 
     // Get out file path
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    UserFeatureData.StringData.pStringData = cStringData;
-    UserFeatureData.StringData.uMaxSize = MOS_USER_CONTROL_MAX_DATA_SIZE;
-    UserFeatureData.StringData.uSize = 0;  //set the default value. 0 is empty buffer.
-
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_PARAM_DUMP_OUTFILE_KEY_NAME_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    if (UserFeatureData.StringData.uSize > 0)
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        outValue,
+        __VPHAL_DBG_PARAM_DUMP_OUTFILE_KEY_NAME,
+        MediaUserSetting::Group::Sequence);
+    if (outValue.ConstString().size() > 0 && outValue.ConstString().size() < MOS_USER_CONTROL_MAX_DATA_SIZE)
     {
         // Copy the Output path
         MOS_SecureMemcpy(
             pDumpSpec->outFileLocation,
             MAX_PATH,
-            UserFeatureData.StringData.pStringData,
-            UserFeatureData.StringData.uSize);
+            outValue.ConstString().c_str(),
+            outValue.ConstString().size());
         bDumpEnabled = true;
     }
 #if !defined(LINUX) && !defined(ANDROID)
@@ -3166,7 +3144,6 @@ void VphalParameterDumper::GetParametersDumpSpec()
         if (SUCCEEDED(GetDriverPersistentStorageLocation(vphalDumpFilePath)))
         {
             std::string m_outputFilePath;
-            MOS_USER_FEATURE_VALUE_WRITE_DATA userFeatureWriteData;
 
             m_outputFilePath = vphalDumpFilePath.c_str();
             m_outputFilePath.append(VPHAL_DBG_DUMP_OUTPUT_FOLDER);
@@ -3178,12 +3155,7 @@ void VphalParameterDumper::GetParametersDumpSpec()
                 m_outputFilePath.c_str(),
                 m_outputFilePath.size());
 
-            MOS_ZeroMemory(&userFeatureWriteData, sizeof(userFeatureWriteData));
-            userFeatureWriteData.Value.StringData.pStringData = cStringData;
-            userFeatureWriteData.Value.StringData.pStringData = const_cast<char *>(m_outputFilePath.c_str());
-            userFeatureWriteData.Value.StringData.uSize       = m_outputFilePath.size();
-            userFeatureWriteData.ValueID                      = __VPHAL_DBG_DUMP_OUTPUT_DIRECTORY_ID;
-            MOS_UserFeature_WriteValues_ID(NULL, &userFeatureWriteData, 1, m_osInterface->pOsContext);
+            ReportUserSettingForDebug(m_userSettingPtr, __VPHAL_DBG_DUMP_OUTPUT_DIRECTORY, m_outputFilePath, MediaUserSetting::Group::Sequence);
 
             bDumpEnabled = true;
         }
@@ -3191,13 +3163,11 @@ void VphalParameterDumper::GetParametersDumpSpec()
 #endif
 
     // Get enableSkuWaDump
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_DBG_PARA_DUMP_ENABLE_SKUWA_DUMP_ID,
-        &UserFeatureData,
-        m_osInterface->pOsContext));
-    pDumpSpec->enableSkuWaDump = UserFeatureData.u32Data;
+    ReadUserSettingForDebug(
+        m_userSettingPtr,
+        pDumpSpec->enableSkuWaDump,
+        __VPHAL_DBG_PARA_DUMP_ENABLE_SKUWA_DUMP,
+        MediaUserSetting::Group::Sequence);
 
     if ((eStatus != MOS_STATUS_SUCCESS) || (!bDumpEnabled)) 
     {
@@ -3267,6 +3237,16 @@ MOS_STATUS VphalParameterDumper::DumpSourceSurface(
         }
         VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t</VPHAL_LUMAKEY_PARAMS>\n"));
 
+        //ChromaSitting params
+        VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t<VPHAL_CHROMASITTING_PARAMS>\n"));
+        VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<CHROMA_SITING_HORZ_LEFT>%d</CHROMA_SITING_HORZ_LEFT>\n", (pSrc->ChromaSiting & CHROMA_SITING_HORZ_LEFT) == CHROMA_SITING_HORZ_LEFT ? 1 : 0));
+        VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<CHROMA_SITING_HORZ_CENTER>%d</CHROMA_SITING_HORZ_CENTER>\n", (pSrc->ChromaSiting & CHROMA_SITING_HORZ_CENTER) == CHROMA_SITING_HORZ_CENTER ? 1 : 0));
+        VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<CHROMA_SITING_HORZ_RIGHT>%d</CHROMA_SITING_HORZ_RIGHT>\n", (pSrc->ChromaSiting & CHROMA_SITING_HORZ_RIGHT) == CHROMA_SITING_HORZ_RIGHT ? 1 : 0));
+        VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<CHROMA_SITING_VERT_TOP>%d</CHROMA_SITING_VERT_TOP>\n", (pSrc->ChromaSiting & CHROMA_SITING_VERT_TOP) == CHROMA_SITING_VERT_TOP ? 1 : 0));
+        VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<CHROMA_SITING_VERT_CENTER>%d</CHROMA_SITING_VERT_CENTER>\n", (pSrc->ChromaSiting & CHROMA_SITING_VERT_CENTER) == CHROMA_SITING_VERT_CENTER ? 1 : 0));
+        VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<CHROMA_SITING_VERT_BOTTOM>%d</CHROMA_SITING_VERT_BOTTOM>\n", (pSrc->ChromaSiting & CHROMA_SITING_VERT_BOTTOM) == CHROMA_SITING_VERT_BOTTOM ? 1 : 0));
+        VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t</VPHAL_CHROMASITTING_PARAMS>\n"));
+
         //Propcamp params
         VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t<VPHAL_PROCAMP_PARAMS>\n"));
         if (pSrc->pProcampParams)
@@ -3324,7 +3304,11 @@ MOS_STATUS VphalParameterDumper::DumpSourceSurface(
             VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<ENABLE_CHROMA>%d</ENABLE_CHROMA>\n",     (pSrc->pDenoiseParams->bEnableChroma ? 1 : 0)));
             VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<AUTO_DETECT>%d</AUTO_DETECT>\n",         (pSrc->pDenoiseParams->bAutoDetect ? 1 : 0)));
             VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<DENOISE_FACTOR>%.3f</DENOISE_FACTOR>\n", (pSrc->pDenoiseParams->fDenoiseFactor)));
-            VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<NOISE_LEVEL>%s</NOISE_LEVEL>\n",    GetDenoiseModeStr(pSrc->pDenoiseParams->NoiseLevel)));
+            VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<NOISE_LEVEL>%s</NOISE_LEVEL>\n", GetDenoiseModeStr(pSrc->pDenoiseParams->NoiseLevel)));
+            VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<ENABLE_HVS_DENOISE>%d</ENABLE_HVS_DENOISE>\n", (pSrc->pDenoiseParams->bEnableHVSDenoise ? 1 : 0)));
+            VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<HVS_DENOISE_QP>%d</HVS_DENOISE_QP>\n", (pSrc->pDenoiseParams->HVSDenoise.QP)));
+            VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<HVS_DENOISE_STRENGTH>%d</HVS_DENOISE_STRENGTH>\n", (pSrc->pDenoiseParams->HVSDenoise.Strength)));
+            VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t\t\t<HVS_DENOISE_MODE>%s</HVS_DENOISE_MODE>\n", GetHVSDenoiseModeStr(pSrc->pDenoiseParams->HVSDenoise.Mode)));
         }
         else
         {
@@ -3523,7 +3507,7 @@ MOS_STATUS VphalParameterDumper::DumpToXML(
     // Create the root element.
     VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "<VPHAL_SCENARIO>\n"));
     // General infomation
-    VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t<ID>%d</ID>\n", MOS_GetPid()));
+    VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t<ID>%d</ID>\n", MosUtilities::MosGetPid()));
 
     VPHAL_DEBUG_CHK_NULL(pRenderParams->pSrc[0]);
     VPHAL_DEBUG_CHK_STATUS(VphalDumperTool::AppendString(false, &pcOutContents, "\t<DESCRIPTION>%d</DESCRIPTION>\n", pRenderParams->pSrc[0]->FrameID));
@@ -3575,7 +3559,7 @@ MOS_STATUS VphalParameterDumper::DumpToXML(
 
     VphalDumperTool::GetOsFilePath(sPath, sOsPath);
 
-    VPHAL_DEBUG_CHK_STATUS(MOS_WriteFileFromPtr(sOsPath, pcOutContents, strlen(pcOutContents)));
+    VPHAL_DEBUG_CHK_STATUS(MosUtilities::MosWriteFileFromPtr(sOsPath, pcOutContents, strlen(pcOutContents)));
 finish:
     if (pcOutContents)
     {
@@ -3583,6 +3567,16 @@ finish:
         pcOutContents = nullptr;
     }
     return eStatus;
+}
+
+VphalParameterDumper::VphalParameterDumper(PMOS_INTERFACE pOsInterface) :
+    m_dumpSpec(),
+    m_osInterface(pOsInterface)
+{
+    if (m_osInterface)
+    {
+        m_userSettingPtr = m_osInterface->pfnGetUserSettingInstance(m_osInterface);
+    }
 }
 
 VphalParameterDumper::~VphalParameterDumper()
@@ -4045,7 +4039,7 @@ MOS_STATUS VphalDumperTool::AppendString(
     }
 
     va_start(argList, pcToAppendFmt);
-    MOS_SecureVStringPrint(pcToAppend, ALLOC_GRANULARITY, ALLOC_GRANULARITY, pcToAppendFmt, argList);
+    MosUtilities::MosSecureVStringPrint(pcToAppend, ALLOC_GRANULARITY, ALLOC_GRANULARITY, pcToAppendFmt, argList);
     va_end(argList);
 
     stStrLenToAppend = strlen(pcToAppend);
@@ -4127,6 +4121,11 @@ void VphalDumperTool::WriteFrame(
         pOsInterface,
         &pSurface->OsResource,
         &LockFlags);
+    if (pData == nullptr)
+    {
+        VPHAL_DEBUG_ASSERTMESSAGE("pData == nullptr.");
+        return;
+    }
 
     MOS_SecureStringPrint(
         sPath,
@@ -4145,7 +4144,7 @@ void VphalDumperTool::WriteFrame(
     // Write the data to file
     if (pSurface->dwPitch == iWidthInBytes)
     {
-        MOS_WriteFileFromPtr((const char *)sOsPath, pData, iSize);
+        MosUtilities::MosWriteFileFromPtr((const char *)sOsPath, pData, iSize);
     }
     else
     {
@@ -4160,7 +4159,7 @@ void VphalDumperTool::WriteFrame(
             pTmpDst += iWidthInBytes;
         }
 
-        MOS_WriteFileFromPtr((const char *)sOsPath, pDst, iSize);
+        MosUtilities::MosWriteFileFromPtr((const char *)sOsPath, pDst, iSize);
     }
 
     if (pDst)
@@ -4422,6 +4421,7 @@ const char * VphalParameterDumper::GetScalingModeStr(VPHAL_SCALING_MODE scaling_
     case VPHAL_SCALING_NEAREST:         return _T("VPHAL_SCALING_NEAREST");
     case VPHAL_SCALING_BILINEAR:        return _T("VPHAL_SCALING_BILINEAR");
     case VPHAL_SCALING_AVS:             return _T("VPHAL_SCALING_AVS");
+    case VPHAL_SCALING_ADV_QUALITY:     return _T("VPHAL_SCALING_ADV_QUALITY");
     default:                            return _T("Err");
     }
 
@@ -4471,6 +4471,19 @@ const char * VphalParameterDumper::GetDenoiseModeStr(VPHAL_NOISELEVEL noise_leve
     return nullptr;
 }
 
+const char *VphalParameterDumper::GetHVSDenoiseModeStr(VPHAL_HVSDN_MODE hvs_dn_mode)
+{
+    switch (hvs_dn_mode)
+    {
+    case HVSDENOISE_AUTO_BDRATE:     return _T("HVSDENOISE_AUTO_BDRATE");
+    case HVSDENOISE_AUTO_SUBJECTIVE: return _T("HVSDENOISE_AUTO_SUBJECTIVE");
+    case HVSDENOISE_MANUAL:          return _T("HVSDENOISE_MANUAL");
+    default:                         return _T("Err");
+    }
+
+    return nullptr;
+}
+
 char *VphalParameterDumper::GetDumpSpecLocation() 
 {
     return m_dumpSpec.outFileLocation;
@@ -4479,4 +4492,207 @@ bool VphalParameterDumper::GetDumpSpecSkuWaDumpEnable()
 {
     return m_dumpSpec.enableSkuWaDump;
 }
+
 #endif // (_DEBUG || _RELEASE_INTERNAL)
+
+// Max number of source info to be dumped into OCA.
+#define MAX_NUMBER_OF_SOURCE_INFO_IN_OCA_BUFFER 8
+// Max number of target info to be dumped into OCA.
+#define MAX_NUMBER_OF_TARGET_INFO_IN_OCA_BUFFER 4
+
+VphalOcaDumper::VphalOcaDumper()
+{
+}
+
+VphalOcaDumper::~VphalOcaDumper()
+{
+    MOS_DeleteArray(m_pOcaRenderParam);
+}
+
+void VphalOcaDumper::Delete(void *&p)
+{
+    VphalOcaDumper *pOcaDumpter =  (VphalOcaDumper *)p;
+    MOS_Delete(pOcaDumpter);
+    p = nullptr;
+}
+
+void VphalOcaDumper::SetRenderParam(VPHAL_RENDER_PARAMS *pRenderParams)
+{
+    if (nullptr == pRenderParams)
+    {
+        return;
+    }
+
+    uint32_t uSrcCountDumped = MOS_MIN(pRenderParams->uSrcCount, MAX_NUMBER_OF_SOURCE_INFO_IN_OCA_BUFFER);
+    uint32_t uDstCountDumped = MOS_MIN(pRenderParams->uDstCount, MAX_NUMBER_OF_TARGET_INFO_IN_OCA_BUFFER);
+
+    uint32_t size = sizeof(VPHAL_OCA_RENDER_PARAM) + uSrcCountDumped * sizeof(VPHAL_OCA_SOURCE_INFO) +
+        uDstCountDumped * sizeof(VPHAL_OCA_TARGET_INFO);
+    uint32_t allocSize = size;
+
+    if (m_pOcaRenderParam)
+    {
+        if (allocSize > m_pOcaRenderParam->Header.allocSize)
+        {
+            MOS_DeleteArray(m_pOcaRenderParam);
+        }
+        else
+        {
+            // Reuse previous buffer.
+            allocSize = m_pOcaRenderParam->Header.allocSize;
+        }
+    }
+
+    if (nullptr == m_pOcaRenderParam)
+    {
+        m_pOcaRenderParam = (VPHAL_OCA_RENDER_PARAM *)MOS_NewArray(char, allocSize);
+        if (nullptr == m_pOcaRenderParam)
+        {
+            return;
+        }
+    }
+    MOS_ZeroMemory(m_pOcaRenderParam, size);
+
+    m_pOcaRenderParam->Header.size          = size;
+    m_pOcaRenderParam->Header.allocSize     = allocSize;
+    m_pOcaRenderParam->Component            = pRenderParams->Component;
+
+    if (pRenderParams->uSrcCount > 0 && pRenderParams->pSrc[0])
+    {
+        m_pOcaRenderParam->FrameID = pRenderParams->pSrc[0]->FrameID;
+    }
+
+    m_pOcaRenderParam->Pid = MosUtilities::MosGetPid();
+
+    m_pOcaRenderParam->uSrcCount = pRenderParams->uSrcCount;
+    m_pOcaRenderParam->uDstCount = pRenderParams->uDstCount;
+    m_pOcaRenderParam->uSrcCountDumped = uSrcCountDumped;
+    m_pOcaRenderParam->uDstCountDumped = uDstCountDumped;
+
+    if (pRenderParams->pColorFillParams)
+    {
+        m_pOcaRenderParam->ColorFillParams.params = *pRenderParams->pColorFillParams;
+        m_pOcaRenderParam->ColorFillParams.bValid = true;
+    }
+
+    uint32_t offset = sizeof(VPHAL_OCA_RENDER_PARAM);
+    VPHAL_OCA_SOURCE_INFO *pSource = uSrcCountDumped > 0 ? (VPHAL_OCA_SOURCE_INFO *)((char*)m_pOcaRenderParam + offset) : nullptr;
+    offset += uSrcCountDumped * sizeof(VPHAL_OCA_SOURCE_INFO);
+    VPHAL_OCA_TARGET_INFO *pTarget = uDstCountDumped > 0 ? (VPHAL_OCA_TARGET_INFO *)((char*)m_pOcaRenderParam + offset) : nullptr;
+
+    if (pSource)
+    {
+        for (uint32_t i = 0; i < uSrcCountDumped; ++i)
+        {
+            if (pRenderParams->pSrc[i])
+            {
+                InitSourceInfo(pSource[i], *(VPHAL_SURFACE *)pRenderParams->pSrc[i]);
+            }
+        }
+    }
+
+    if (pTarget)
+    {
+        for (uint32_t i = 0; i < uDstCountDumped; ++i)
+        {
+            if (pRenderParams->pTarget[i])
+            {
+                InitTargetInfo(pTarget[i], *(VPHAL_SURFACE *)pRenderParams->pTarget[i]);
+            }
+        }
+    }
+}
+
+void VphalOcaDumper::InitSurfInfo(VPHAL_OCA_SURFACE_INFO &surfInfo, VPHAL_SURFACE &surf)
+{
+    surfInfo.Format        = surf.Format;
+    surfInfo.SurfType      = surf.SurfType;
+    surfInfo.SampleType    = surf.SampleType;
+    surfInfo.ColorSpace    = surf.ColorSpace;
+    surfInfo.ScalingMode   = surf.ScalingMode;
+    surfInfo.TileType      = surf.TileType;
+    surfInfo.dwWidth       = surf.dwWidth;
+    surfInfo.dwHeight      = surf.dwHeight;
+    surfInfo.dwPitch       = surf.dwPitch;
+    surfInfo.rcSrc         = surf.rcSrc;
+    surfInfo.rcDst         = surf.rcDst;
+}
+
+void VphalOcaDumper::InitSourceInfo(VPHAL_OCA_SOURCE_INFO &sourceInfo, VPHAL_SURFACE &source)
+{
+    InitSurfInfo(sourceInfo.surfInfo, source);
+    sourceInfo.Rotation         = source.Rotation;
+    sourceInfo.iPalette         = source.iPalette;
+    sourceInfo.PaletteParams    = source.Palette;
+
+    if (source.pBlendingParams)
+    {
+        sourceInfo.BlendingParams.params = *source.pBlendingParams;
+        sourceInfo.BlendingParams.bValid = true;
+    }
+
+    if (source.pLumaKeyParams)
+    {
+        sourceInfo.LumaKeyParams.params = *source.pLumaKeyParams;
+        sourceInfo.LumaKeyParams.bValid = true;
+    }
+
+    if (source.pProcampParams)
+    {
+        sourceInfo.ProcampParams.params = *source.pProcampParams;
+        sourceInfo.ProcampParams.bValid = true;
+    }
+
+    if (source.pIEFParams)
+    {
+        sourceInfo.IEFParams.params = *source.pIEFParams;
+        sourceInfo.IEFParams.bValid = true;
+    }
+
+    if (source.pDeinterlaceParams)
+    {
+        sourceInfo.DIParams.params = *source.pDeinterlaceParams;
+        sourceInfo.DIParams.bValid = true;
+    }
+
+    if (source.pDenoiseParams)
+    {
+        sourceInfo.DNParams.params = *source.pDenoiseParams;
+        sourceInfo.DNParams.bValid = true;
+    }
+
+    if (source.pColorPipeParams)
+    {
+        sourceInfo.ColorPipeParams.params = *source.pColorPipeParams;
+        sourceInfo.ColorPipeParams.bValid = true;
+    }
+
+    if (source.uBwdRefCount > 0)
+    {
+        sourceInfo.BwdRefInfo.uBwdRefCount  = source.uBwdRefCount;
+        sourceInfo.BwdRefInfo.bValid        = true;
+    }
+
+    if (source.uFwdRefCount > 0)
+    {
+        sourceInfo.FwdRefInfo.uFwdRefCount  = source.uFwdRefCount;
+        sourceInfo.FwdRefInfo.bValid        = true;
+    }
+
+    if (source.pHDRParams)
+    {
+        sourceInfo.HDRParams.params = *source.pHDRParams;
+        sourceInfo.HDRParams.bValid = true;
+    }
+}
+
+void VphalOcaDumper::InitTargetInfo(VPHAL_OCA_TARGET_INFO &targetInfo, VPHAL_SURFACE &target)
+{
+    InitSurfInfo(targetInfo.surfInfo, target);
+
+    if (target.pHDRParams)
+    {
+        targetInfo.HDRParams.params = *target.pHDRParams;
+        targetInfo.HDRParams.bValid = true;
+    }
+}

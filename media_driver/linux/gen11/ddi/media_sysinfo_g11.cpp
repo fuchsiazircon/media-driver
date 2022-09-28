@@ -177,6 +177,7 @@ static bool InitEhlShadowSku(struct GfxDeviceInfo *devInfo,
     skuTable->FtrDisplayYTiling = 1;
     skuTable->FtrEDram          = 0;
     skuTable->FtrLLCBypass      = 1;
+    skuTable->FtrTileY = 1;
 
     return true;
 }
@@ -199,6 +200,9 @@ static bool InitEhlShadowWa(struct GfxDeviceInfo *devInfo,
 
     waTable->WaDisregardPlatformChecks          = 1;
     waTable->Wa4kAlignUVOffsetNV12LinearSurface = 1;
+
+    //source and recon surfaces need to be aligned to the LCU size
+    waTable->WaAlignYUVResourceToLCU = 1;
 
     return true;
 }
@@ -266,6 +270,7 @@ static struct GfxDeviceInfo icllpGt1Info = {
     .productFamily = IGFX_ICELAKE_LP,
     .displayFamily = IGFX_GEN11_CORE,
     .renderFamily  = IGFX_GEN11_CORE,
+    .mediaFamily   = IGFX_UNKNOWN_CORE,
     .eGTType       = GTTYPE_GT1,
     .L3CacheSizeInKb = 2304,
     .L3BankCount   = 6,
@@ -286,6 +291,7 @@ static struct GfxDeviceInfo icllpGt05Info = {
     .productFamily = IGFX_ICELAKE_LP,
     .displayFamily = IGFX_GEN11_CORE,
     .renderFamily  = IGFX_GEN11_CORE,
+    .mediaFamily   = IGFX_UNKNOWN_CORE,
     .eGTType       = GTTYPE_GT1,
     .L3CacheSizeInKb = 2304,
     .L3BankCount   = 6,
@@ -305,6 +311,7 @@ static struct GfxDeviceInfo icllpGt2Info = {
     .productFamily = IGFX_ICELAKE_LP,
     .displayFamily = IGFX_GEN11_CORE,
     .renderFamily  = IGFX_GEN11_CORE,
+    .mediaFamily   = IGFX_UNKNOWN_CORE,
     .eGTType       = GTTYPE_GT2,
     .L3CacheSizeInKb = 3072,
     .L3BankCount   = 8,
@@ -324,6 +331,7 @@ static struct GfxDeviceInfo ehlDevInfo = {
     .productFamily = IGFX_ELKHARTLAKE,
     .displayFamily = IGFX_GEN11_CORE,
     .renderFamily  = IGFX_GEN11_CORE,
+    .mediaFamily   = IGFX_UNKNOWN_CORE,
     .eGTType       = GTTYPE_GT1,
     .L3CacheSizeInKb = 1280,
     .L3BankCount   = 4,
@@ -343,6 +351,7 @@ static struct GfxDeviceInfo ehlDevInfo16EU = {
     .productFamily = IGFX_ELKHARTLAKE,
     .displayFamily = IGFX_GEN11_CORE,
     .renderFamily  = IGFX_GEN11_CORE,
+    .mediaFamily   = IGFX_UNKNOWN_CORE,
     .eGTType       = GTTYPE_GT1,
     .L3CacheSizeInKb = 1280,
     .L3BankCount   = 4,

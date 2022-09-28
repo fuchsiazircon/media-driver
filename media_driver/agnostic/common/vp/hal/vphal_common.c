@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2009-2020, Intel Corporation
+* Copyright (c) 2009-2022, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -35,6 +35,28 @@
 #include "support.h"
 #endif
 
+union FP32
+{
+    uint32_t u;
+    float f;
+    struct
+    {
+        uint32_t Mantissa : 23;
+        uint32_t Exponent : 8;
+        uint32_t Sign : 1;
+    };
+};
+
+union FP16
+{
+    uint16_t u;
+    struct
+    {
+        uint16_t Mantissa : 10;
+        uint16_t Exponent : 5;
+        uint16_t Sign : 1;
+    };
+};
 //!
 //! \brief    Performs Color Space Convert for Sample 8 bit Using Specified Coeff Matrix
 //! \details  Performs Color Space Convert from Src Color Spase to Dst Color Spase
@@ -133,7 +155,7 @@ bool VpHal_CSC(
                 break;
 
             default:
-                VPHAL_PUBLIC_ASSERTMESSAGE("Unsupported Output ColorSpace.");
+                VPHAL_PUBLIC_NORMALMESSAGE("Unsupported Output ColorSpace %d.", (uint32_t)dstCspace);
                 bResult = false;
                 break;
         }
@@ -182,160 +204,6 @@ bool VpHal_CSC_8(
 }
 
 //!
-//! \brief    Get CSC matrix in a form usable by Vebox, SFC and IECP kernels
-//! \param    [in] SrcCspace
-//!           Source Cspace
-//! \param    [in] DstCspace
-//!           Destination Cspace
-//! \param    [out] pfCscCoeff
-//!           [3x3] Coefficients matrix
-//! \param    [out] pfCscInOffset
-//!           [3x1] Input Offset matrix
-//! \param    [out] pfCscOutOffset
-//!           [3x1] Output Offset matrix
-//! \return   void
-//!
-void VpHal_GetCscMatrix(
-    VPHAL_CSPACE                SrcCspace,                                      // [in] Source Cspace
-    VPHAL_CSPACE                DstCspace,                                      // [in] Destination Cspace
-    float*                      pfCscCoeff,                                     // [out] [3x3] Coefficients matrix
-    float*                      pfCscInOffset,                                  // [out] [3x1] Input Offset matrix
-    float*                      pfCscOutOffset)                                 // [out] [3x1] Output Offset matrix
-{
-    float   fCscMatrix[12] = {0};
-    int32_t i;
-
-    KernelDll_GetCSCMatrix(
-        SrcCspace,
-        DstCspace,
-        fCscMatrix);
-
-    // Copy [3x3] into Coeff
-    for (i = 0; i < 3; i++)
-    {
-        MOS_SecureMemcpy(
-            &pfCscCoeff[i*3],
-            sizeof(float) * 3,
-            &fCscMatrix[i*4],
-            sizeof(float) * 3);
-    }
-
-    // Get the input offsets
-    switch(SrcCspace)
-    {
-        CASE_YUV_CSPACE_LIMITEDRANGE:
-            pfCscInOffset[0] =  -16.0F;
-            pfCscInOffset[1] = -128.0F;
-            pfCscInOffset[2] = -128.0F;
-            break;
-
-        CASE_YUV_CSPACE_FULLRANGE:
-            pfCscInOffset[0] =    0.0F;
-            pfCscInOffset[1] = -128.0F;
-            pfCscInOffset[2] = -128.0F;
-            break;
-
-        case CSpace_sRGB:
-            pfCscInOffset[0] = 0.0F;
-            pfCscInOffset[1] = 0.0F;
-            pfCscInOffset[2] = 0.0F;
-            break;
-
-        case CSpace_stRGB:
-            pfCscInOffset[0] = -16.0F;
-            pfCscInOffset[1] = -16.0F;
-            pfCscInOffset[2] = -16.0F;
-            break;
-
-        //BT2020 YUV->RGB
-        case CSpace_BT2020:
-            pfCscInOffset[0] = -16.0F;
-            pfCscInOffset[1] = -128.0F;
-            pfCscInOffset[2] = -128.0F;
-            break;
-
-        case CSpace_BT2020_FullRange:
-            pfCscInOffset[0] =    0.0F;
-            pfCscInOffset[1] = -128.0F;
-            pfCscInOffset[2] = -128.0F;
-            break;
-
-        //BT2020 RGB->YUV
-        case CSpace_BT2020_RGB:
-            pfCscInOffset[0] = 0.0F;
-            pfCscInOffset[1] = 0.0F;
-            pfCscInOffset[2] = 0.0F;
-            break;
-
-        //BT2020 RGB->YUV
-        case CSpace_BT2020_stRGB:
-            pfCscInOffset[0] = -16.0F;
-            pfCscInOffset[1] = -16.0F;
-            pfCscInOffset[2] = -16.0F;
-            break;
-
-        default:
-            VPHAL_PUBLIC_ASSERTMESSAGE("Unsupported Input ColorSpace for Vebox.");
-    }
-
-    // Get the output offsets
-    switch(DstCspace)
-    {
-        CASE_YUV_CSPACE_LIMITEDRANGE:
-            pfCscOutOffset[0] =  16.0F;
-            pfCscOutOffset[1] = 128.0F;
-            pfCscOutOffset[2] = 128.0F;
-            break;
-
-        CASE_YUV_CSPACE_FULLRANGE:
-            pfCscOutOffset[0] =   0.0F;
-            pfCscOutOffset[1] = 128.0F;
-            pfCscOutOffset[2] = 128.0F;
-            break;
-
-        case CSpace_sRGB:
-            pfCscOutOffset[0] = 0.0F;
-            pfCscOutOffset[1] = 0.0F;
-            pfCscOutOffset[2] = 0.0F;
-            break;
-
-        case CSpace_stRGB:
-            pfCscOutOffset[0] = 16.0F;
-            pfCscOutOffset[1] = 16.0F;
-            pfCscOutOffset[2] = 16.0F;
-            break;
-
-        //BT2020 RGB->YUV
-        case CSpace_BT2020:
-            pfCscOutOffset[0] = 16.0F;
-            pfCscOutOffset[1] = 128.0F;
-            pfCscOutOffset[2] = 128.0F;
-            break;
-
-        case CSpace_BT2020_FullRange:
-            pfCscOutOffset[0] =   0.0F;
-            pfCscOutOffset[1] = 128.0F;
-            pfCscOutOffset[2] = 128.0F;
-            break;
-
-        case CSpace_BT2020_RGB:
-            pfCscOutOffset[0] = 0.0F;
-            pfCscOutOffset[1] = 0.0F;
-            pfCscOutOffset[2] = 0.0F;
-            break;
-
-        case CSpace_BT2020_stRGB:
-            pfCscOutOffset[0] = 16.0F;
-            pfCscOutOffset[1] = 16.0F;
-            pfCscOutOffset[2] = 16.0F;
-            break;
-
-        default:
-            VPHAL_PUBLIC_ASSERTMESSAGE("Unsupported Output ColorSpace for Vebox.");
-    }
-}
-
-//!
 //! \brief    sinc
 //! \details  Calculate sinc(x)
 //! \param    [in] x
@@ -381,7 +249,7 @@ float VpHal_Lanczos(float x, uint32_t dwNumEntries, float fLanczosT)
     return VpHal_Sinc(x) * VpHal_Sinc(x / fLanczosT);
 }
 
-bool isSyncFreeNeededForMMCSurface(PVPHAL_SURFACE pSurface, PMOS_INTERFACE pOsInterface)
+bool IsSyncFreeNeededForMMCSurface(PVPHAL_SURFACE pSurface, PMOS_INTERFACE pOsInterface)
 {
     if (nullptr == pSurface || nullptr == pOsInterface)
     {
@@ -431,6 +299,12 @@ bool isSyncFreeNeededForMMCSurface(PVPHAL_SURFACE pSurface, PMOS_INTERFACE pOsIn
 //!           true if allocated, false for not
 //! \param    [in] resUsageType
 //!           resource usage type for caching
+//! \param    [in] tileModeByForce
+//!           Forced tile mode
+//! \param    [in] memType
+//!           vidoe memory location
+//! \param    [in] isNotLockable
+//!           true if surface not lockable
 //! \return   MOS_STATUS
 //!           MOS_STATUS_SUCCESS if success. Error code otherwise
 //!
@@ -447,7 +321,9 @@ MOS_STATUS VpHal_ReAllocateSurface(
     MOS_RESOURCE_MMC_MODE   CompressionMode,
     bool*                   pbAllocated,
     MOS_HW_RESOURCE_DEF     resUsageType,
-    MOS_TILE_MODE_GMM       tileModeByForce)
+    MOS_TILE_MODE_GMM       tileModeByForce,
+    Mos_MemPool             memType,
+    bool                    isNotLockable)
 {
     MOS_STATUS              eStatus;
     VPHAL_GET_SURFACE_INFO  Info;
@@ -456,7 +332,7 @@ MOS_STATUS VpHal_ReAllocateSurface(
 
     //---------------------------------
     VPHAL_PUBLIC_ASSERT(pOsInterface);
-    VPHAL_PUBLIC_ASSERT(&pSurface->OsResource);
+    VPHAL_PUBLIC_ASSERT(pSurface);
     //---------------------------------
 
     eStatus      = MOS_STATUS_SUCCESS;
@@ -475,6 +351,13 @@ MOS_STATUS VpHal_ReAllocateSurface(
         goto finish;
     }
 
+    if (pOsInterface->bOptimizeCpuTiming                  &&
+        (DefaultResType == MOS_GFXRES_BUFFER)             &&
+        (pSurface->dwWidth  >= dwWidth))
+    {
+        goto finish;
+    }
+
     MOS_ZeroMemory(&AllocParams, sizeof(MOS_ALLOC_GFXRES_PARAMS));
 
     VpHal_AllocParamsInitType(&AllocParams, pSurface, DefaultResType, DefaultTileType);
@@ -488,10 +371,12 @@ MOS_STATUS VpHal_ReAllocateSurface(
     AllocParams.dwArraySize     = 1;
     AllocParams.ResUsageType    = resUsageType;
     AllocParams.m_tileModeByForce = tileModeByForce;
+    AllocParams.dwMemType       = memType;
+    AllocParams.Flags.bNotLockable = isNotLockable;
 
     // Delete resource if already allocated
     //if free the compressed surface, need set the sync dealloc flag as 1 for sync dealloc for aux table update
-    if (isSyncFreeNeededForMMCSurface(pSurface, pOsInterface))
+    if (IsSyncFreeNeededForMMCSurface(pSurface, pOsInterface))
     {
         resFreeFlags.SynchronousDestroy = 1;
         VPHAL_PUBLIC_NORMALMESSAGE("Set SynchronousDestroy flag for compressed resource %s", pSurfaceName);
@@ -513,6 +398,10 @@ MOS_STATUS VpHal_ReAllocateSurface(
     VPHAL_PUBLIC_CHK_STATUS(VpHal_GetSurfaceInfo(pOsInterface, &Info, pSurface));
 
     *pbAllocated     = true;
+
+    MT_LOG7(MT_VP_HAL_REALLOC_SURF, MT_NORMAL, MT_VP_HAL_INTER_SURF_TYPE, pSurfaceName ? *((int64_t*)pSurfaceName) : 0,
+        MT_SURF_WIDTH, dwWidth, MT_SURF_HEIGHT, dwHeight, MT_SURF_MOS_FORMAT, Format, MT_SURF_TILE_MODE, pSurface->TileModeGMM,
+        MT_SURF_COMP_ABLE, pSurface->bCompressible, MT_SURF_COMP_MODE, pSurface->CompressionMode);
 
 finish:
     VPHAL_PUBLIC_ASSERT(eStatus == MOS_STATUS_SUCCESS);
@@ -684,96 +573,6 @@ MOS_STATUS VpHal_WriteSurface (
 
 finish:
     return eStatus;
-}
-
-//!
-//! \brief    Get the color pack type of a surface
-//! \details  Map mos surface format to color pack format and return.
-//!           For unknown format return VPHAL_COLORPACK_UNKNOWN
-//! \param    [in] Format
-//!           MOS_FORMAT of a surface
-//! \return   VPHAL_COLORPACK
-//!           Color pack type of the surface
-//!
-VPHAL_COLORPACK VpHal_GetSurfaceColorPack (
-    MOS_FORMAT      Format)
-{
-    VPHAL_COLORPACK ColorPack;
-
-    ColorPack = VPHAL_COLORPACK_UNKNOWN;
-
-    switch (Format)
-    {
-        case Format_Y8:
-        case Format_Y16S:
-        case Format_Y16U:
-            ColorPack = VPHAL_COLORPACK_400;
-            break;
-
-        case Format_IMC1:
-        case Format_IMC2:
-        case Format_IMC3:
-        case Format_IMC4:
-        case Format_NV12:
-        case Format_NV21:
-        case Format_YV12:
-        case Format_I420:
-        case Format_IYUV:
-        case Format_P010:
-        case Format_P016:
-            ColorPack = VPHAL_COLORPACK_420;
-            break;
-
-        case Format_YUY2:
-        case Format_YUYV:
-        case Format_YVYU:
-        case Format_UYVY:
-        case Format_VYUY:
-        case Format_P208:
-        case Format_422H:
-        case Format_422V:
-        case Format_Y210:
-        case Format_Y216:
-            ColorPack = VPHAL_COLORPACK_422;
-            break;
-
-        case Format_A8R8G8B8:
-        case Format_X8R8G8B8:
-        case Format_A8B8G8R8:
-        case Format_X8B8G8R8:
-        case Format_A16B16G16R16:
-        case Format_A16R16G16B16:
-        case Format_R5G6B5:
-        case Format_R8G8B8:
-        case Format_RGBP:
-        case Format_BGRP:
-        case Format_Y416:
-        case Format_Y410:
-        case Format_AYUV:
-        case Format_AUYV:
-        case Format_444P:
-        case Format_R10G10B10A2:
-        case Format_B10G10R10A2:
-        case Format_A16B16G16R16F:
-        case Format_A16R16G16B16F:
-            ColorPack = VPHAL_COLORPACK_444;
-            break;
-
-        case Format_400P:
-            ColorPack = VPHAL_COLORPACK_400;
-            break;
-
-        case Format_411P:
-            ColorPack = VPHAL_COLORPACK_411;
-            break;
-
-        default:
-            VPHAL_PUBLIC_ASSERTMESSAGE("Input format color pack unknown.");
-            ColorPack = VPHAL_COLORPACK_UNKNOWN;
-            break;
-    }
-
-    return ColorPack;
 }
 
 //!
@@ -1006,6 +805,9 @@ uint16_t VpHal_FloatToHalfFloat(
     }
     else if (Exp == 0xff)
     {
+        // There is one accuracy issue in this fuction.
+        // If FP32 is 0x7C800001(NaN), FP16 should be 0x7C01(NaN), but this function returns 0x7C00 instead of 0x7C01.
+        // VpHal_FloatToHalfFloatA fixes this accuracy issue.
         outFloat.Exponent = 31;
     }
     else
@@ -1027,6 +829,65 @@ uint16_t VpHal_FloatToHalfFloat(
     }
 
     return outFloat.value;
+}
+
+//! \brief    Transfer float type to half precision float type
+//! \details  Transfer float type to half precision float (16bit) type
+//! \param    [in] fInputA
+//!           input FP32 number
+//! \return   uint16_t
+//!           half precision float value in bit
+//!
+uint16_t VpHal_FloatToHalfFloatA(float fInputA)
+{
+
+    FP32 fInput        = *(FP32*)(&fInputA);
+    FP16 fOutput       = { 0 };
+
+    // Based on ISPC reference code (with minor modifications)
+    if (fInput.Exponent == 0) // Signed zero/denormal (which will underflow)
+    {
+        fOutput.Exponent = 0;
+    }
+    else if (fInput.Exponent == 255) // Inf or NaN (all exponent bits set)
+    {
+        fOutput.Exponent = 31;
+        fOutput.Mantissa = fInput.Mantissa ? 0x200 : 0; // NaN->qNaN and Inf->Inf
+    }
+    else // Normalized number
+    {
+        // Exponent unbias the single, then bias the halfp
+        int newexp = fInput.Exponent - 127 + 15;
+        if (newexp >= 31) // Overflow, return signed infinity
+        {
+            fOutput.Exponent = 31;
+        }
+        else if (newexp <= 0) // Underflow
+        {
+            if ((14 - newexp) <= 24) // Mantissa might be non-zero
+            {
+                uint32_t mant = fInput.Mantissa | 0x800000; // Hidden 1 bit
+                fOutput.Mantissa = mant >> (14 - newexp);
+                if ((mant >> (13 - newexp)) & 1) // Check for rounding
+                {
+                    fOutput.u++; // Round, might overflow into exp bit, but this is OK
+                }
+            }
+        }
+        else
+        {
+            fOutput.Exponent = newexp;
+            fOutput.Mantissa = fInput.Mantissa >> 13;
+            if (fInput.Mantissa & 0x1000) // Check for rounding
+            {
+                fOutput.u++; // Round, might overflow to inf, this is OK
+            }
+        }
+    }
+
+    fOutput.Sign = fInput.Sign;
+    uint16_t res = *(uint16_t*)(&fOutput);
+    return res;
 }
 
 MOS_SURFACE VpHal_ConvertVphalSurfaceToMosSurface(PVPHAL_SURFACE pSurface)

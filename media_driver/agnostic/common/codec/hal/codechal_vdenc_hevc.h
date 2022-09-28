@@ -76,7 +76,9 @@ struct CodechalVdencHevcLaData
         uint32_t encodeHints;
     };
     uint32_t pyramidDeltaQP;
-    uint32_t reserved3[9];
+    uint8_t  adaptive_rounding;
+    uint8_t  miniGopSize;
+    uint32_t reserved3[8];
 };
 
 //!
@@ -114,9 +116,14 @@ struct CodechalVdencHevcLaDmem
     uint8_t  downscaleRatio;     // 0-no scale, 1-2x, 2-4x
     uint8_t  isIframeInsideBGOP;
     uint8_t  adaptiveIDR;
-    uint8_t  RSVD3;
+    uint8_t  GopOpt;  //0 open GOP, 1 close GOP, 2 strict GOP
     uint32_t mbr_ratio;
-    uint8_t  RSVD1[16];
+    uint8_t  la_dump_type;
+    uint8_t  codec_type;
+    uint8_t  RSVD[2];
+    uint32_t enc_frame_width;
+    uint32_t enc_frame_height;
+    uint8_t  RSVD1[4];
     // for Update, valid only when lookAheadFunc = 1
     uint32_t validStatsRecords;  // # of valid stats records
     uint32_t offset;             // offset in unit of entries
@@ -832,20 +839,12 @@ public:
         PMHW_BATCH_BUFFER batchBuffer,
         PMHW_VDBOX_HEVC_SLICE_STATE params) override;
 
-    MOS_STATUS PrepareHWMetaData(
-        PMOS_RESOURCE           presMetadataBuffer,
-        PMOS_RESOURCE           presLcuBaseAddressBuffer,
-        PMOS_COMMAND_BUFFER     cmdBuffer) override;
+    MOS_STATUS PrepareHWMetaData(PMOS_COMMAND_BUFFER cmdBuffer);
 
 #if USE_CODECHAL_DEBUG_TOOL
     virtual MOS_STATUS DumpHucBrcInit();
     virtual MOS_STATUS DumpHucBrcUpdate(bool isInput);
     virtual MOS_STATUS DumpVdencOutputs();
-    virtual MOS_STATUS DumpSeqParFile() override;
-    MOS_STATUS PopulateDdiParam(
-        PCODEC_HEVC_ENCODE_SEQUENCE_PARAMS hevcSeqParams,
-        PCODEC_HEVC_ENCODE_PICTURE_PARAMS  hevcPicParams,
-        PCODEC_HEVC_ENCODE_SLICE_PARAMS    hevcSlcParams) override;
 
     //!
     //! \brief  Modify the frame size with fake header size

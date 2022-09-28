@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2011-2020, Intel Corporation
+* Copyright (c) 2011-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -253,6 +253,13 @@ CodechalDecode::CodechalDecode (
 
     m_mode              = standardInfo->Mode;
     m_isHybridDecoder   = standardInfo->bIsHybridCodec ? true : false;
+
+    m_pCodechalOcaDumper = MOS_New(CodechalOcaDumper);
+    CODECHAL_DECODE_CHK_NULL_NO_STATUS_RETURN(m_pCodechalOcaDumper);
+
+#if (_DEBUG || _RELEASE_INTERNAL)
+    AllocateDecodeOutputBuf();
+#endif
 }
 
 MOS_STATUS CodechalDecode::SetGpuCtxCreatOption(
@@ -437,6 +444,7 @@ MOS_STATUS CodechalDecode::Allocate (CodechalSetting * codecHalSettings)
             &m_decodeStatusBuf.m_statusBuffer,
             &lockFlagsNoOverWrite);
 
+        CODECHAL_DECODE_CHK_NULL_RETURN(data);
         MOS_ZeroMemory(data, statusBufferSize);
         m_decodeStatusBuf.m_data            = (uint32_t *)data;
         m_decodeStatusBuf.m_decodeStatus    = (CodechalDecodeStatus *)(data + sizeof(uint32_t) * 2);
@@ -455,9 +463,11 @@ MOS_STATUS CodechalDecode::Allocate (CodechalSetting * codecHalSettings)
         m_decodeStatusBuf.m_hucErrorStatusRegOffset     = CODECHAL_OFFSETOF(CodechalDecodeStatus, m_hucErrorStatus) + sizeof(uint32_t);
 
         // Set IMEM Loaded bit (in DW1) to 1 by default in the first status buffer
-        // This bit will be changed later after storing register
+        // Set None Critical Error bit to 1 by default in the first status buffer
+        // These bits will be changed later after storing register
         if (m_hucInterface)
         {
+            m_decodeStatusBuf.m_decodeStatus->m_hucErrorStatus  = (uint64_t)m_hucInterface->GetHucStatusHevcS2lFailureMask() << 32;
             m_decodeStatusBuf.m_decodeStatus->m_hucErrorStatus2 = (uint64_t)m_hucInterface->GetHucStatus2ImemLoadedMask() << 32;
         }
 
@@ -506,6 +516,22 @@ MOS_STATUS CodechalDecode::Allocate (CodechalSetting * codecHalSettings)
         0),
         "Failed to allocate predication buffer.");
 
+    CODECHAL_DECODE_CHK_STATUS_MESSAGE_RETURN(AllocateBuffer(
+        &m_frameCountTypeBuf,
+        sizeof(uint32_t),
+        "FrameCountBuffer",
+        true,
+        0),
+        "Failed to allocate FrameCountBuffer buffer.");
+
+    CODECHAL_DECODE_CHK_STATUS_MESSAGE_RETURN(AllocateBuffer(
+        &m_crcBuf,
+        sizeof(uint32_t),
+        "crcBuffer",
+        true,
+        0),
+        "Failed to allocate crcBuffer");
+
     CODECHAL_DECODE_CHK_STATUS_RETURN(AllocateStandard(codecHalSettings));
 
     if(!m_isHybridDecoder)
@@ -516,7 +542,7 @@ MOS_STATUS CodechalDecode::Allocate (CodechalSetting * codecHalSettings)
         m_vdboxIndex = (m_videoGpuNode == MOS_GPU_NODE_VIDEO2)? MHW_VDBOX_NODE_2 : MHW_VDBOX_NODE_1;
 
         // Set FrameCrc reg offset
-        if (m_standard == CODECHAL_HEVC)
+        if (m_standard == CODECHAL_HEVC || m_standard == CODECHAL_VP9)
         {
             m_hcpFrameCrcRegOffset = m_hcpInterface->GetMmioRegisters(m_vdboxIndex)->hcpFrameCrcRegOffset;
         }
@@ -797,7 +823,11 @@ CodechalDecode::~CodechalDecode()
         MOS_Delete(m_decodeHistogram);
         m_decodeHistogram = nullptr;
     }
-
+    if (m_decodeOutputBuf != nullptr)
+    {
+        MOS_DeleteArray(m_decodeOutputBuf);
+        m_decodeOutputBuf = nullptr;
+    }
     if (MEDIA_IS_SKU(m_skuTable, FtrVcs2) && (m_videoGpuNode < MOS_GPU_NODE_MAX))
     {
         // Destroy decode video node association
@@ -833,6 +863,24 @@ CodechalDecode::~CodechalDecode()
     m_osInterface->pfnFreeResource(
         m_osInterface,
         &m_predicationBuffer);
+
+    m_osInterface->pfnFreeResource(
+        m_osInterface,
+        &m_frameCountTypeBuf);
+
+    m_osInterface->pfnFreeResource(
+        m_osInterface,
+        &m_crcBuf);
+
+    if (m_pCodechalOcaDumper)
+    {
+        MOS_Delete(m_pCodechalOcaDumper);
+    }
+
+#if (_DEBUG || _RELEASE_INTERNAL) && (!WDDM_LINUX)
+    m_debugInterface->PackGoldenReferences({m_debugInterface->GetCrcGoldenReference()});
+    m_debugInterface->DumpGoldenReference();
+#endif
 
     DeallocateRefSurfaces();
 
@@ -1392,6 +1440,40 @@ MOS_STATUS CodechalDecode::Execute(void *params)
         CodecHal_PictureIsInterlacedFrame(m_crrPic) ||
         m_secondField)
     {
+#if (_DEBUG || _RELEASE_INTERNAL)
+        if (m_debugInterface->IsHwDebugHooksEnable())
+        {
+            CodecHalGetResourceInfo(m_osInterface, decodeParams->m_destSurface);
+            uint32_t yuvSize = 0;
+
+            CheckDecodeOutputBufSize(*decodeParams->m_destSurface);
+            if (!m_debugInterface->m_swCRC)  //HW CRC
+            {
+                uint32_t curIdx             = (m_decodeStatusBuf.m_currIndex + CODECHAL_DECODE_STATUS_NUM - 1) % CODECHAL_DECODE_STATUS_NUM;
+                while (true)
+                {
+                    uint32_t globalHWStoredData = *(m_decodeStatusBuf.m_data);
+                    uint32_t globalCount        = m_decodeStatusBuf.m_swStoreData - globalHWStoredData;
+                    uint32_t localCount         = m_decodeStatusBuf.m_decodeStatus[curIdx].m_swStoredData - globalHWStoredData;
+                    if (localCount == 0 || localCount > globalCount)  //Decode OK
+                    {
+                        m_debugInterface->CaptureGoldenReference(m_decodeOutputBuf, yuvSize, m_decodeStatusBuf.m_decodeStatus[curIdx].m_mmioFrameCrcReg);
+                        break;
+                    }
+                    MosUtilities::MosSleep(1);
+                }
+            }
+            else  //sw crc
+            {
+                m_debugInterface->DumpYUVSurfaceToBuffer(decodeParams->m_destSurface,
+                    m_decodeOutputBuf,
+                    yuvSize);
+                m_debugInterface->CaptureGoldenReference(m_decodeOutputBuf, yuvSize, 0);
+                std::vector<MOS_RESOURCE> vRes = {m_crcBuf};
+                m_debugInterface->DetectCorruptionSw(vRes, &m_frameCountTypeBuf, m_decodeOutputBuf, yuvSize, m_frameNum);
+            }
+        }
+#endif
         m_frameNum++;
     }
 
@@ -1476,13 +1558,14 @@ MOS_STATUS CodechalDecode::EndStatusReport(
 
         regParams.presStoreBuffer   = &m_decodeStatusBuf.m_statusBuffer;
         regParams.dwOffset          = frameCrcOffset;
-        if (m_standard == CODECHAL_AVC)
+        if (m_standard == CODECHAL_AVC || m_standard == CODECHAL_VC1 || m_standard == CODECHAL_MPEG2 || m_standard == CODECHAL_JPEG)
         {
             regParams.dwRegister        = mmioRegistersMfx->mfxFrameCrcRegOffset;
         }
-        else if(m_standard == CODECHAL_HEVC)
+        else if(m_standard == CODECHAL_HEVC || m_standard == CODECHAL_VP9)
         {
-            regParams.dwRegister        = m_hcpFrameCrcRegOffset;
+            CODECHAL_DECODE_CHK_NULL_RETURN(mmioRegistersHcp);
+            regParams.dwRegister = mmioRegistersHcp->hcpFrameCrcRegOffset;
         }
 
         CODECHAL_DECODE_CHK_STATUS_RETURN(m_miInterface->AddMiStoreRegisterMemCmd(
@@ -1540,6 +1623,13 @@ MOS_STATUS CodechalDecode::EndStatusReport(
             cmdBuffer,
             &flushDwParams));
     }
+
+#if (_DEBUG || _RELEASE_INTERNAL)
+    if (m_debugInterface->GetStopFrameNumber() == m_frameNum)
+    {
+        m_debugInterface->StopExecutionAtFrame(m_hwInterface, &GetDecodeStatusBuf()->m_statusBuffer, cmdBuffer, m_frameNum); //Hang at specific frame.
+    }
+#endif
 
     return eStatus;
 }
@@ -1687,7 +1777,8 @@ MOS_STATUS CodechalDecode::GetStatusReport(
                     if (m_standard == CODECHAL_HEVC || m_standard == CODECHAL_VP9)
                     {
                         if ((m_decodeStatusBuf.m_decodeStatus[i].m_mmioErrorStatusReg &
-                             m_hcpInterface->GetHcpCabacErrorFlagsMask()) != 0)
+                             m_hcpInterface->GetHcpCabacErrorFlagsMask()) != 0
+                            && ((m_decodeStatusBuf.m_decodeStatus[i].m_mmioMBCountReg & 0xFFFC0000) >> 18) != 0)
                         {
                             codecStatus[j].m_codecStatus = CODECHAL_STATUS_ERROR;
                             codecStatus[j].m_numMbsAffected =
@@ -1768,6 +1859,35 @@ MOS_STATUS CodechalDecode::GetStatusReport(
     CODECHAL_DECODE_VERBOSEMESSAGE("m_firstIndex now becomes %d.", m_decodeStatusBuf.m_firstIndex);
 
     return eStatus;
+}
+
+MOS_STATUS CodechalDecode::CheckDecodeOutputBufSize(MOS_SURFACE &dstSurface)
+{
+    uint32_t size = (uint32_t)dstSurface.OsResource.pGmmResInfo->GetSizeMainSurface();
+    //Realloc if m_decodeOutputBufSize < gmm query size in case of resolution change.
+    if (m_decodeOutputBufSize < size)
+    {
+        if(m_decodeOutputBuf != nullptr)
+        {
+            MOS_DeleteArray(m_decodeOutputBuf);
+            m_decodeOutputBuf = MOS_NewArray(uint8_t, size);
+        }
+        else
+        {
+            m_decodeOutputBuf = MOS_NewArray(uint8_t, size);
+        }
+        m_decodeOutputBufSize = size;
+    }
+
+    return MOS_STATUS_SUCCESS;
+}
+MOS_STATUS CodechalDecode::AllocateDecodeOutputBuf()
+{
+    if (m_decodeOutputBuf == nullptr)
+    {
+        m_decodeOutputBuf = MOS_NewArray(uint8_t, m_decodeOutputBufSize);
+    }
+    return MOS_STATUS_SUCCESS;
 }
 
 MOS_STATUS CodechalDecode::SendPrologWithFrameTracking(

@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017-2020, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -625,7 +625,6 @@ CodechalVdencHevcStateG12::~CodechalVdencHevcStateG12()
     //Note: virtual engine interface destroy is done in MOS layer
 
     CODECHAL_DEBUG_TOOL(
-        DestroyHevcPar();
         MOS_Delete(m_encodeParState);
     )
 #ifdef _ENCODE_VDENC_RESERVED
@@ -2671,9 +2670,12 @@ MOS_STATUS CodechalVdencHevcStateG12::ExecutePictureLevel()
     if (m_vdencHucUsed && IsFirstPipe())
     {
         // STF: HuC+VDEnc+PAK single BB, non-STF: HuC Init/HuC Update/(VDEnc+PAK) in separate BBs
-        perfTag.CallType = m_singleTaskPhaseSupported ? CODECHAL_ENCODE_PERFTAG_CALL_PAK_ENGINE :
-            CODECHAL_ENCODE_PERFTAG_CALL_BRC_INIT_RESET;
-        CODECHAL_ENCODE_SET_PERFTAG_INFO(perfTag, perfTag.CallType);
+        uint16_t callType = CODECHAL_ENCODE_PERFTAG_CALL_BRC_INIT_RESET;
+        if (m_singleTaskPhaseSupported)
+        {
+            perfTag.CallType = IsFirstPass() ? CODECHAL_ENCODE_PERFTAG_CALL_PAK_ENGINE : CODECHAL_ENCODE_PERFTAG_CALL_PAK_ENGINE_SECOND_PASS;
+        }
+        CODECHAL_ENCODE_SET_PERFTAG_INFO(perfTag, callType);
 
         m_resVdencBrcUpdateDmemBufferPtr[0] = (MOS_RESOURCE*)m_allocator->GetResource(m_standard, pakInfo);
 
@@ -2768,7 +2770,7 @@ MOS_STATUS CodechalVdencHevcStateG12::ExecutePictureLevel()
             &miConditionalBatchBufferEndParams));
 
         auto mmioRegisters = m_hcpInterface->GetMmioRegisters(m_vdboxIndex);
-
+        CODECHAL_ENCODE_CHK_NULL_RETURN(mmioRegisters);
         uint32_t baseOffset = (m_encodeStatusBuf.wCurrIndex * m_encodeStatusBuf.dwReportSize) + sizeof(uint32_t) * 2;  // encodeStatus is offset by 2 DWs in the resource
 
         // Write back the HCP image control register for RC6 may clean it out
@@ -2881,8 +2883,16 @@ MOS_STATUS CodechalVdencHevcStateG12::ExecutePictureLevel()
     SetHcpSrcSurfaceParams(srcSurfaceParams);
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hcpInterface->AddHcpSurfaceCmd(&cmdBuffer, &srcSurfaceParams));
 
-    MHW_VDBOX_SURFACE_PARAMS reconSurfaceParams;
+    MHW_VDBOX_SURFACE_PARAMS reconSurfaceParams{};
     SetHcpReconSurfaceParams(reconSurfaceParams);
+#ifdef _MMC_SUPPORTED
+    // Recon P010v MMC state set from RC for compression write
+    MOS_MEMCOMP_STATE tempMmcState = reconSurfaceParams.mmcState;
+    if (m_reconSurface.Format == Format_P010 && MmcEnable(tempMmcState))
+    {
+        reconSurfaceParams.mmcState = MOS_MEMCOMP_RC;
+    }
+#endif
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hcpInterface->AddHcpSurfaceCmd(&cmdBuffer, &reconSurfaceParams));
 
     // Add the surface state for reference picture, GEN12 HW change
@@ -2891,6 +2901,11 @@ MOS_STATUS CodechalVdencHevcStateG12::ExecutePictureLevel()
     SetHcpPipeBufAddrParams(*m_pipeBufAddrParams);
 
 #ifdef _MMC_SUPPORTED
+    // Reference P010v MMC state set from MC for compression read
+    if (m_reconSurface.Format == Format_P010 && MmcEnable(tempMmcState))
+    {
+        reconSurfaceParams.mmcState = tempMmcState;
+    }
     if (m_enableSCC && m_hevcPicParams->pps_curr_pic_ref_enabled_flag)
     {
         reconSurfaceParams.mmcSkipMask = (1 << m_slotForRecNotFiltered);
@@ -2913,7 +2928,7 @@ MOS_STATUS CodechalVdencHevcStateG12::ExecutePictureLevel()
     SetVdencPipeModeSelectParams(*pipeModeSelectParams);
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_vdencInterface->AddVdencPipeModeSelectCmd(&cmdBuffer, pipeModeSelectParams));
 
-    MHW_VDBOX_SURFACE_PARAMS dsSurfaceParams[2];
+    MHW_VDBOX_SURFACE_PARAMS dsSurfaceParams[2] = {};
     SetVdencSurfaceStateParams(srcSurfaceParams, reconSurfaceParams, dsSurfaceParams[0], dsSurfaceParams[1]);
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_vdencInterface->AddVdencSrcSurfaceStateCmd(&cmdBuffer, &srcSurfaceParams));
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_vdencInterface->AddVdencRefSurfaceStateCmd(&cmdBuffer, &reconSurfaceParams));
@@ -4424,6 +4439,7 @@ MOS_STATUS CodechalVdencHevcStateG12::SetDmemHuCBrcInitReset()
         {
         case RATECONTROL_ICQ:
             hucVdencBrcInitDmem->BRCFlag = 0;
+            hucVdencBrcInitDmem->ACQP_U32 = m_hevcSeqParams->ICQQualityFactor;
             break;
         case RATECONTROL_CBR:
             hucVdencBrcInitDmem->BRCFlag = 1;
@@ -4490,6 +4506,7 @@ MOS_STATUS CodechalVdencHevcStateG12::SetDmemHuCBrcInitReset()
     hucVdencBrcInitDmem->BRCPyramidEnable_U8 = 0;
 
     //QP modulation settings
+    m_hevcSeqParams->GopRefDist = m_hevcSeqParams->GopRefDist == 0 ? 1 : m_hevcSeqParams->GopRefDist;
     bool bAllowedPyramid = m_hevcSeqParams->GopRefDist != 3;
     uint16_t intraPeriod = m_hevcSeqParams->GopPicSize > 4001 ? 4000 : m_hevcSeqParams->GopPicSize - 1;
     intraPeriod = ((intraPeriod + m_hevcSeqParams->GopRefDist - 1) / m_hevcSeqParams->GopRefDist) * m_hevcSeqParams->GopRefDist;
@@ -4798,6 +4815,7 @@ MOS_STATUS CodechalVdencHevcStateG12::SetConstDataHuCBrcUpdate()
     }
 
     hucConstData->UPD_TR_TargetSize_U32 = m_hevcPicParams->TargetFrameSize << 3;// byte to bit
+    hucConstData->UPD_TCBRC_SCENARIO_U8 = m_tcbrcQualityBoost;
 
     m_osInterface->pfnUnlockResource(m_osInterface, &m_vdencBrcConstDataBuffer[m_currRecycledBufIdx]);
 
@@ -4862,6 +4880,12 @@ MOS_STATUS CodechalVdencHevcStateG12::SetDmemHuCBrcUpdate()
         if (selectedSlot == -1)
         {
             selectedSlot = oldestIdx;
+        }
+
+        if (selectedSlot == -1)
+        {
+            CODECHAL_ENCODE_ASSERTMESSAGE("No valid ref slot index");
+            return MOS_STATUS_INVALID_PARAMETER;
         }
 
         slotInfo[selectedSlot].age = 0;
@@ -5787,8 +5811,8 @@ MOS_STATUS CodechalVdencHevcStateG12::SetMeCurbe(HmeLevel hmeLevel)
     {
         //StreamIn CURBE
         curbe.DW6.LCUSize            = 1;//Only LCU64 supported by the VDEnc HW
-        // Kernel should use driver-prepared stream-in surface during ROI/ Dirty-Rect
-        curbe.DW6.InputStreamInEn    = (m_hevcPicParams->NumROI || (m_hevcPicParams->NumDirtyRects > 0 && (B_TYPE == m_hevcPicParams->CodingType)));
+        // Kernel should use driver-prepared stream-in surface during ROI/ MBQP(LCUQP)/ Dirty-Rect
+        curbe.DW6.InputStreamInEn    = (m_hevcPicParams->NumROI || m_encodeParams.bMbQpDataEnabled || (m_hevcPicParams->NumDirtyRects > 0 && (B_TYPE == m_hevcPicParams->CodingType)));
         curbe.DW31.MaxCuSize         = 3;
         curbe.DW31.MaxTuSize         = 3;
         switch (m_hevcSeqParams->TargetUsage)
@@ -6095,8 +6119,8 @@ MOS_STATUS CodechalVdencHevcStateG12::SendMeSurfaces(HmeLevel hmeLevel, PMOS_COM
 
         auto streamingSize = (MOS_ALIGN_CEIL(m_frameWidth, 64) / 32) * (MOS_ALIGN_CEIL(m_frameHeight, 64) / 32) * CODECHAL_CACHELINE_SIZE;
 
-        // Send driver-prepared stream-in surface as input during ROI/ Dirty-Rect
-        if (m_hevcPicParams->NumROI || (m_hevcPicParams->NumDirtyRects > 0 && (B_TYPE == m_hevcPicParams->CodingType)))
+        // Send driver-prepared stream-in surface as input during ROI/ MBQP(LCUQP)/ Dirty-Rect
+        if (m_hevcPicParams->NumROI || m_encodeParams.bMbQpDataEnabled || (m_hevcPicParams->NumDirtyRects > 0 && (B_TYPE == m_hevcPicParams->CodingType)))
         {
             MOS_ZeroMemory(&surfaceCodecParams, sizeof(surfaceCodecParams));
             surfaceCodecParams.dwSize = MOS_BYTES_TO_DWORDS(streamingSize);
@@ -6293,6 +6317,16 @@ MOS_STATUS CodechalVdencHevcStateG12::Initialize(CodechalSetting * settings)
         m_osInterface->pOsContext);
     m_CaptureModeEnable = userFeatureData.i32Data ? true : false;
 
+#if (_DEBUG || _RELEASE_INTERNAL)
+    MOS_ZeroMemory(&userFeatureData, sizeof(userFeatureData));
+    MOS_UserFeature_ReadValue_ID(
+        nullptr,
+        __MEDIA_USER_FEATURE_VALUE_HEVC_VDENC_TCBRC_ARB_DISABLE_ID,
+        &userFeatureData,
+        m_osInterface->pOsContext);
+    m_brcAdaptiveRegionBoostSupported = userFeatureData.i32Data ? false : m_brcAdaptiveRegionBoostSupported;
+#endif
+
     // common initilization
     CODECHAL_ENCODE_CHK_STATUS_RETURN(CodechalVdencHevcState::Initialize(settings));
 
@@ -6413,6 +6447,14 @@ MOS_STATUS CodechalVdencHevcStateG12::Initialize(CodechalSetting * settings)
     m_forceScalability = userFeatureData.i32Data ? true : false;
 #endif
 
+    MOS_ZeroMemory(&userFeatureData, sizeof(userFeatureData));
+    MOS_UserFeature_ReadValue_ID(
+        nullptr,
+        __MEDIA_USER_FEATURE_VALUE_HEVC_TCBRC_QUALITY_BOOST_ENABLE_ID,
+        &userFeatureData,
+        m_osInterface->pOsContext);
+    m_tcbrcQualityBoost = (userFeatureData.i32Data) ? true : false;
+
     return eStatus;
 }
 
@@ -6432,6 +6474,7 @@ CodechalVdencHevcStateG12::CodechalVdencHevcStateG12(
 #endif
     m_kuidCommon = IDR_CODEC_HME_DS_SCOREBOARD_KERNEL;
     m_scalabilityState = nullptr;
+    m_brcAdaptiveRegionBoostSupported = true;
 
     MOS_ZeroMemory(&m_resPakcuLevelStreamoutData, sizeof(m_resPakcuLevelStreamoutData));
     MOS_ZeroMemory(&m_resPakSliceLevelStreamoutData, sizeof(m_resPakSliceLevelStreamoutData));
@@ -6497,7 +6540,6 @@ CodechalVdencHevcStateG12::CodechalVdencHevcStateG12(
 
     CODECHAL_DEBUG_TOOL(
         CODECHAL_ENCODE_CHK_NULL_NO_STATUS_RETURN(m_encodeParState = MOS_New(CodechalDebugEncodeParG12, this));
-        CreateHevcPar();
     )
 }
 
@@ -6945,6 +6987,8 @@ MOS_STATUS CodechalVdencHevcStateG12::HucPakIntegrate(
     storeRegParams.dwRegister = mmioRegisters->hucStatus2RegOffset;
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiStoreRegisterMemCmd(cmdBuffer, &storeRegParams));
 
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(StoreHuCStatus2Report(cmdBuffer));
+
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hwInterface->GetHucInterface()->AddHucStartCmd(cmdBuffer, true));
 
     // wait Huc completion (use HEVC bit for now)
@@ -7041,6 +7085,8 @@ MOS_STATUS CodechalVdencHevcStateG12::HucPakIntegrateStitch(
     storeRegParams.dwRegister = mmioRegisters->hucStatus2RegOffset;
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_miInterface->AddMiStoreRegisterMemCmd(cmdBuffer, &storeRegParams));
 
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(StoreHuCStatus2Report(cmdBuffer));
+
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hwInterface->GetHucInterface()->AddHucStartCmd(cmdBuffer, true));
 
     // wait Huc completion (use HEVC bit for now)
@@ -7118,6 +7164,17 @@ MOS_STATUS CodechalVdencHevcStateG12::AddHcpPipeBufAddrCmd(
 
 #ifdef _MMC_SUPPORTED
     m_mmcState->SetPipeBufAddr(m_pipeBufAddrParams);
+    // Recon P010v MMC state set from RC for compression write
+    // Reference P010v MMC state set from MC for compression read
+    if (m_reconSurface.Format == Format_P010 && m_pipeBufAddrParams && MmcEnable(m_pipeBufAddrParams->PreDeblockSurfMmcState))
+    {
+        auto paramsG12 = dynamic_cast<PMHW_VDBOX_PIPE_BUF_ADDR_PARAMS_G12>(m_pipeBufAddrParams);
+        MHW_CHK_NULL_RETURN(paramsG12);
+        paramsG12->bSpecificReferencedMmcRequired = true;
+        paramsG12->ReferencesMmcState             = m_pipeBufAddrParams->PreDeblockSurfMmcState;
+
+        m_pipeBufAddrParams->PreDeblockSurfMmcState = MOS_MEMCOMP_RC;
+    }
 #endif
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hcpInterface->AddHcpPipeBufAddrCmd(cmdBuffer, m_pipeBufAddrParams));
 
@@ -8055,6 +8112,11 @@ MOS_STATUS CodechalVdencHevcStateG12::HuCLookaheadInit()
     dmem->statsRecords       = m_numLaDataEntry;
     dmem->avgFrameSizeInByte = m_averageFrameSize >> 3;
     dmem->downscaleRatio     = downscaleRatioIndicator;
+    dmem->enc_frame_width    = m_frameWidth;
+    dmem->enc_frame_height   = m_frameHeight;
+    dmem->codec_type         = 2;
+    dmem->mbr_ratio          = (m_hevcSeqParams->TargetBitRate > 0 && m_hevcSeqParams->MaxBitRate >= m_hevcSeqParams->TargetBitRate) ? 
+                               m_hevcSeqParams->MaxBitRate * 100 / m_hevcSeqParams->TargetBitRate : 100;
 
     if (m_hevcSeqParams->bLookAheadPhase)
     {
@@ -8068,8 +8130,15 @@ MOS_STATUS CodechalVdencHevcStateG12::HuCLookaheadInit()
             dmem->maxGop = m_hevcSeqParams->GopPicSize;
         }
 
-        dmem->maxGop      = m_hevcSeqParams->MaxAdaptiveGopPicSize;
-        dmem->minGop      = m_hevcSeqParams->MinAdaptiveGopPicSize;
+        dmem->GopOpt = m_hevcSeqParams->GopFlags.fields.StrictGop ? 2 : m_hevcSeqParams->GopFlags.fields.ClosedGop;
+        dmem->AGop = m_hevcSeqParams->GopFlags.fields.AdaptiveGop;
+        if (m_hevcSeqParams->GopFlags.fields.AdaptiveGop)
+        {
+            dmem->AGop_Threshold = 30;
+        }
+
+        dmem->maxGop = m_hevcSeqParams->MaxAdaptiveGopPicSize;
+        dmem->minGop = m_hevcSeqParams->MinAdaptiveGopPicSize;
         dmem->adaptiveIDR = (uint8_t)m_lookaheadAdaptiveI;
     }
 
@@ -8126,6 +8195,7 @@ MOS_STATUS CodechalVdencHevcStateG12::HuCLookaheadInit()
     dmemParams.dwDmemOffset = HUC_DMEM_OFFSET_RTOS_GEMS;
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hucInterface->AddHucDmemStateCmd(&cmdBuffer, &dmemParams));
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hucInterface->AddHucVirtualAddrStateCmd(&cmdBuffer, &virtualAddrParams));
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(StoreHuCStatus2Report(&cmdBuffer));
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hucInterface->AddHucStartCmd(&cmdBuffer, true));
 
     // wait Huc completion (use HEVC bit for now)
@@ -8286,6 +8356,7 @@ MOS_STATUS CodechalVdencHevcStateG12::HuCLookaheadUpdate()
     dmemParams.dwDmemOffset = HUC_DMEM_OFFSET_RTOS_GEMS;
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hucInterface->AddHucDmemStateCmd(&cmdBuffer, &dmemParams));
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hucInterface->AddHucVirtualAddrStateCmd(&cmdBuffer, &virtualAddrParams));
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(StoreHuCStatus2Report(&cmdBuffer));
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hucInterface->AddHucStartCmd(&cmdBuffer, true));
 
     // wait Huc completion (use HEVC bit for now)
@@ -8503,6 +8574,8 @@ MOS_STATUS CodechalVdencHevcStateG12::HuCBrcInitReset()
         CODECHAL_ENCODE_CHK_STATUS_RETURN(StoreHuCStatus2Register(&cmdBuffer));
     )
 
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(StoreHuCStatus2Report(&cmdBuffer));
+
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hucInterface->AddHucStartCmd(&cmdBuffer, true));
 
     // wait Huc completion (use HEVC bit for now)
@@ -8687,6 +8760,8 @@ MOS_STATUS CodechalVdencHevcStateG12::HuCBrcUpdate()
         CODECHAL_ENCODE_CHK_STATUS_RETURN(StoreHuCStatus2Register(&cmdBuffer));
     )
 
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(StoreHuCStatus2Report(&cmdBuffer));
+
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hucInterface->AddHucStartCmd(&cmdBuffer, true));
 
     // wait Huc completion (use HEVC bit for now)
@@ -8812,6 +8887,8 @@ MOS_STATUS CodechalVdencHevcStateG12::HuCBrcTileRowUpdate(PMOS_COMMAND_BUFFER cm
     CODECHAL_ENCODE_CHK_STATUS_RETURN(SetRegionsHuCTileRowBrcUpdate(&virtualAddrParams));
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hucInterface->AddHucVirtualAddrStateCmd(&tileRowBRCBatchBuf, &virtualAddrParams));
 
+    CODECHAL_ENCODE_CHK_STATUS_RETURN(StoreHuCStatus2Report(cmdBuffer));
+
     CODECHAL_ENCODE_CHK_STATUS_RETURN(m_hucInterface->AddHucStartCmd(&tileRowBRCBatchBuf, true));
 
     // wait Huc completion (use HEVC bit for now)
@@ -8913,14 +8990,17 @@ void CodechalVdencHevcStateG12::SetStreaminDataPerLcu(
     PCODECHAL_VDENC_HEVC_STREAMIN_STATE_G12 data = (PCODECHAL_VDENC_HEVC_STREAMIN_STATE_G12)streaminData;
     if (streaminParams->setQpRoiCtrl)
     {
-        if (m_vdencNativeROIEnabled)
+        if (m_vdencNativeROIEnabled || m_brcAdaptiveRegionBoostEnable)
         {
             data->DW0.RoiCtrl = streaminParams->roiCtrl;
         }
         else
         {
             data->DW7.QpEnable = 0xf;
-            data->DW14.ForceQp_0 = data->DW14.ForceQp_1 = data->DW14.ForceQp_2 = data->DW14.ForceQp_3 = streaminParams->forceQp;
+            data->DW14.ForceQp_0 = streaminParams->forceQp[0];
+            data->DW14.ForceQp_1 = streaminParams->forceQp[1];
+            data->DW14.ForceQp_2 = streaminParams->forceQp[2];
+            data->DW14.ForceQp_3 = streaminParams->forceQp[3];
         }
     }
     else
@@ -9440,28 +9520,31 @@ MOS_STATUS CodechalVdencHevcStateG12::SetAddCommands(uint32_t commandType, PMOS_
         CODECHAL_ENCODE_CHK_NULL_RETURN(cmd2Params);
 
         // set CMD2 command
-        cmd2Params->Mode = CODECHAL_ENCODE_MODE_HEVC;
-        cmd2Params->pHevcEncSeqParams = m_hevcSeqParams;
-        cmd2Params->pHevcEncPicParams = m_hevcPicParams;
-        cmd2Params->pHevcEncSlcParams = m_hevcSliceParams;
-        cmd2Params->bRoundingEnabled  = m_hevcVdencRoundingEnabled;
+        cmd2Params->Mode                    = CODECHAL_ENCODE_MODE_HEVC;
+        cmd2Params->pHevcEncSeqParams       = m_hevcSeqParams;
+        cmd2Params->pHevcEncPicParams       = m_hevcPicParams;
+        cmd2Params->pHevcEncSlcParams       = m_hevcSliceParams;
+        cmd2Params->bRoundingEnabled        = m_hevcVdencRoundingEnabled;
         cmd2Params->bPakOnlyMultipassEnable = m_pakOnlyPass;
-        cmd2Params->bUseDefaultQpDeltas     = (m_hevcVdencAcqpEnabled && cmd2Params->pHevcEncSeqParams->QpAdjustment ) || 
-                                                      (m_brcEnabled && cmd2Params->pHevcEncSeqParams->MBBRC != mbBrcDisabled);
-        cmd2Params->bPanicEnabled           = (m_brcEnabled) && (m_panicEnable) && (IsLastPass()) && !m_pakOnlyPass;
-        cmd2Params->bStreamInEnabled        = m_vdencStreamInEnabled;
-        cmd2Params->bROIStreamInEnabled     = m_vdencNativeROIEnabled;
-        cmd2Params->bTileReplayEnable       = m_enableTileReplay;
-        cmd2Params->bIsLowDelayB            = isLowDelayB;
-        cmd2Params->bCaptureModeEnable      = m_CaptureModeEnable;
-        cmd2Params->m_WirelessSessionID     = 0;
-        cmd2Params->pRefIdxMapping          = pRefIdxMapping;
-        cmd2Params->recNotFilteredID      = recNotFilteredID;
-        cmd2Params->pInputParams            = pCmdParams;
-        cmd2Params->ucNumRefIdxL0ActiveMinus1 = cmd2Params->pHevcEncSlcParams->num_ref_idx_l0_active_minus1;
+        cmd2Params->bUseDefaultQpDeltas     = (m_hevcVdencAcqpEnabled && cmd2Params->pHevcEncSeqParams->QpAdjustment) ||
+                                          (m_brcEnabled && cmd2Params->pHevcEncSeqParams->MBBRC != mbBrcDisabled);
+        cmd2Params->bPanicEnabled                 = (m_brcEnabled) && (m_panicEnable) && (IsLastPass()) && !m_pakOnlyPass;
+        cmd2Params->bStreamInEnabled              = m_vdencStreamInEnabled;
+        cmd2Params->bROIStreamInEnabled           = m_vdencNativeROIEnabled;
+        cmd2Params->bTileReplayEnable             = m_enableTileReplay;
+        cmd2Params->bIsLowDelayB                  = isLowDelayB;
+        cmd2Params->bCaptureModeEnable            = m_CaptureModeEnable;
+        cmd2Params->m_WirelessSessionID           = 0;
+        cmd2Params->pRefIdxMapping                = pRefIdxMapping;
+        cmd2Params->recNotFilteredID              = recNotFilteredID;
+        cmd2Params->pInputParams                  = pCmdParams;
+        cmd2Params->ucNumRefIdxL0ActiveMinus1     = cmd2Params->pHevcEncSlcParams->num_ref_idx_l0_active_minus1;
         cmd2Params->bHevcVisualQualityImprovement = m_hevcVisualQualityImprovement;
-        cmd2Params->roundInterValue = roundInterValue;
-        cmd2Params->roundIntraValue = roundIntraValue;
+        cmd2Params->roundInterValue               = roundInterValue;
+        cmd2Params->roundIntraValue               = roundIntraValue;
+        cmd2Params->bROIStreamInEnabled           = m_brcAdaptiveRegionBoostEnable ? true : cmd2Params->bROIStreamInEnabled;
+        cmd2Params->bEnableSubPelMode             = m_encodeParams.bEnableSubPelMode;
+        cmd2Params->SubPelMode                    = m_encodeParams.SubPelMode;
 
         CODECHAL_ENCODE_CHK_STATUS_RETURN(m_vdencInterface->AddVdencCmd2Cmd(cmdBuffer, nullptr, cmd2Params));
     }

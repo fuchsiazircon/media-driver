@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2012-2020, Intel Corporation
+* Copyright (c) 2012-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -171,6 +171,10 @@ VphalSfcState::VphalSfcState(
     m_renderHal       = renderHal;
     m_sfcInterface    = sfcInterface;
     m_osInterface     = osInterface;
+    if (m_osInterface)
+    {
+        m_userSettingPtr = m_osInterface->pfnGetUserSettingInstance(m_osInterface);
+    }
 
     // Allocate AVS state
     VpHal_RndrCommonInitAVSParams(
@@ -282,6 +286,62 @@ void VphalSfcState::AdjustBoundary(
 
 finish:
     return;
+}
+
+bool VphalSfcState::IsSFCUncompressedWriteNeeded(
+    PVPHAL_SURFACE pRenderTarget)
+{
+    if (!pRenderTarget)
+    {
+        return false;
+    }
+
+    if (!MEDIA_IS_SKU(m_renderHal->pSkuTable, FtrE2ECompression))
+    {
+        return false;
+    }
+
+    uint32_t byteInpixel = 1;
+#if !EMUL
+    if (!pRenderTarget->OsResource.pGmmResInfo)
+    {
+        VPHAL_RENDER_NORMALMESSAGE("IsSFCUncompressedWriteNeeded cannot support non GMM info cases");
+        return false;
+    }
+
+    byteInpixel = pRenderTarget->OsResource.pGmmResInfo->GetBitsPerPixel() >> 3;
+#endif // !EMUL
+
+    if (byteInpixel == 0)
+    {
+        VPHAL_RENDER_NORMALMESSAGE("surface format is not a valid format for sfc");
+        return false;
+    }
+    uint32_t writeAlignInWidth  = 32 / byteInpixel;
+    uint32_t writeAlignInHeight = 8;
+
+    if ((pRenderTarget->rcSrc.top % writeAlignInHeight) ||
+        ((pRenderTarget->rcSrc.bottom - pRenderTarget->rcSrc.top) % writeAlignInHeight) ||
+        (pRenderTarget->rcSrc.left % writeAlignInWidth) ||
+        ((pRenderTarget->rcSrc.right - pRenderTarget->rcSrc.left) % writeAlignInWidth))
+    {
+        VPHAL_RENDER_NORMALMESSAGE(
+            "SFC Render Target Uncompressed write needed, \
+            pRenderTarget->rcSrc.top % d, \
+            pRenderTarget->rcSrc.bottom % d, \
+            pRenderTarget->rcSrc.left % d, \
+            pRenderTarget->rcSrc.right % d \
+            pRenderTarget->Format % d",
+            pRenderTarget->rcSrc.top,
+            pRenderTarget->rcSrc.bottom,
+            pRenderTarget->rcSrc.left,
+            pRenderTarget->rcSrc.right,
+            pRenderTarget->Format);
+
+        return true;
+    }
+
+    return false;
 }
 
 bool VphalSfcState::IsOutputPipeSfcFeasible(
@@ -490,8 +550,11 @@ VPHAL_OUTPUT_PIPE_MODE VphalSfcState::GetOutputPipe(
     }
 
     bColorFill = (pcRenderParams->pColorFillParams &&
-                  (!RECT1_CONTAINS_RECT2(pSrc->rcDst, pRenderTarget->rcDst))) ?
-                 true : false;
+                  (!pcRenderParams->pColorFillParams->bDisableColorfillinSFC) &&
+                  (pcRenderParams->pColorFillParams->bOnePixelBiasinSFC ?
+                   (!RECT1_CONTAINS_RECT2_ONEPIXELBIAS(pSrc->rcDst, pRenderTarget->rcDst)) :
+                   (!RECT1_CONTAINS_RECT2(pSrc->rcDst, pRenderTarget->rcDst)))) ?
+                  true : false;
 
     if (IsOutputCapable(bColorFill, pSrc, pRenderTarget))
     {
@@ -500,6 +563,28 @@ VPHAL_OUTPUT_PIPE_MODE VphalSfcState::GetOutputPipe(
     else
     {
         OutputPipe = VPHAL_OUTPUT_PIPE_MODE_COMP;
+    }
+
+    if (OutputPipe == VPHAL_OUTPUT_PIPE_MODE_SFC)
+    {
+        // Decompress resource if surfaces need write from a un-align offset
+        if ((!pRenderTarget->OsResource.bUncompressedWriteNeeded) &&
+            (pRenderTarget->CompressionMode == MOS_MMC_MC)        &&
+            IsSFCUncompressedWriteNeeded(pRenderTarget))
+        {
+            MOS_STATUS eStatus = MOS_STATUS_SUCCESS;
+            eStatus = m_osInterface->pfnDecompResource(m_osInterface, &pRenderTarget->OsResource);
+
+            if (eStatus != MOS_STATUS_SUCCESS)
+            {
+                VPHAL_RENDER_NORMALMESSAGE("inplace decompression failed for sfc target.");
+            }
+            else
+            {
+                VPHAL_RENDER_NORMALMESSAGE("inplace decompression enabled for sfc target RECT is not compression block align.");
+                pRenderTarget->OsResource.bUncompressedWriteNeeded = 1;
+            }
+        }
     }
 
 finish:
@@ -651,9 +736,13 @@ void VphalSfcState::SetRenderingFlags(
     m_renderData.bScaling   = ((fScaleX == 1.0F) && (fScaleY == 1.0F)) ?
                                  false : true;
 
-    m_renderData.bColorFill = (pColorFillParams && pSrc->InterlacedScalingType == ISCALING_NONE &&
-                                  (!RECT1_CONTAINS_RECT2(pSrc->rcDst, pRenderTarget->rcDst))) ?
-                                 true : false;
+    m_renderData.bColorFill = (pColorFillParams &&
+                               (!pColorFillParams->bDisableColorfillinSFC) &&
+                               pSrc->InterlacedScalingType == ISCALING_NONE &&
+                               (pColorFillParams->bOnePixelBiasinSFC ?
+                               (!RECT1_CONTAINS_RECT2_ONEPIXELBIAS(pSrc->rcDst, pRenderTarget->rcDst)) :
+                               (!RECT1_CONTAINS_RECT2(pSrc->rcDst, pRenderTarget->rcDst)))) ?
+                               true : false;
 
     m_renderData.bIEF       = (pSrc->pIEFParams              &&
                                   pSrc->pIEFParams->bEnabled    &&
@@ -827,12 +916,20 @@ MOS_STATUS VphalSfcState::AllocateResources()
     uint32_t                dwSize;
     bool                    bAllocated;
     PMHW_SFC_STATE_PARAMS   pSfcStateParams;
+    Mos_MemPool             memTypeSurfVideoMem = MOS_MEMPOOL_VIDEOMEMORY;
 
     eStatus         = MOS_STATUS_UNKNOWN;
     bAllocated      = false;
     pSfcStateParams = m_renderData.SfcStateParams;
 
     VPHAL_RENDER_CHK_NULL(pSfcStateParams);
+    VPHAL_RENDER_CHK_NULL(m_renderHal);
+    VPHAL_RENDER_CHK_NULL(m_renderHal->pSkuTable);
+
+    if (MEDIA_IS_SKU(m_renderHal->pSkuTable, FtrLimitedLMemBar))
+    {
+        memTypeSurfVideoMem = MOS_MEMPOOL_DEVICEMEMORY;
+    }
 
     // Allocate AVS Line Buffer surface----------------------------------------------
     dwWidth  = 1;
@@ -850,7 +947,11 @@ MOS_STATUS VphalSfcState::AllocateResources()
         1,
         false,
         MOS_MMC_DISABLED,
-        &bAllocated));
+        &bAllocated,
+        MOS_HW_RESOURCE_DEF_MAX,
+        MOS_TILE_UNSET_GMM,
+        memTypeSurfVideoMem,
+        VPP_INTER_RESOURCE_NOTLOCKABLE));
 
     // Allocate IEF Line Buffer surface----------------------------------------------
     dwWidth  = 1;
@@ -868,7 +969,11 @@ MOS_STATUS VphalSfcState::AllocateResources()
         1,
         false,
         MOS_MMC_DISABLED,
-        &bAllocated));
+        &bAllocated,
+        MOS_HW_RESOURCE_DEF_MAX,
+        MOS_TILE_UNSET_GMM,
+        memTypeSurfVideoMem,
+        VPP_INTER_RESOURCE_NOTLOCKABLE));
 
     // Allocate SFD Line Buffer surface----------------------------------------------
     if (NEED_SFD_LINE_BUFFER(pSfcStateParams->dwScaledRegionHeight))
@@ -886,7 +991,11 @@ MOS_STATUS VphalSfcState::AllocateResources()
             1,
             false,
             MOS_MMC_DISABLED,
-            &bAllocated));
+            &bAllocated,
+            MOS_HW_RESOURCE_DEF_MAX,
+            MOS_TILE_UNSET_GMM,
+            memTypeSurfVideoMem,
+            VPP_INTER_RESOURCE_NOTLOCKABLE));
     }
 
 finish:
@@ -1083,7 +1192,8 @@ MOS_STATUS VphalSfcState::SetSfcStateParams(
         m_renderData.SfcInputFormat,
         pSfcStateParams->OutputFrameFormat,
         wInputWidthAlignUnit,
-        wInputHeightAlignUnit);
+        wInputHeightAlignUnit,
+        pSrcSurface->bInterlacedScaling);
 
     if(pSrcSurface->bDirectionalScalar)
     {
@@ -1098,9 +1208,28 @@ MOS_STATUS VphalSfcState::SetSfcStateParams(
     // Region of the input frame which needs to be processed by SFC
     pSfcStateParams->dwSourceRegionVerticalOffset   = MOS_ALIGN_CEIL((uint32_t)pSrcSurface->rcSrc.top,  wInputHeightAlignUnit);
     pSfcStateParams->dwSourceRegionHorizontalOffset = MOS_ALIGN_CEIL((uint32_t)pSrcSurface->rcSrc.left, wInputWidthAlignUnit);
-    pSfcStateParams->dwSourceRegionHeight           = MOS_ALIGN_FLOOR(
-                                                        MOS_MIN((uint32_t)(dwVeboxBottom - pSrcSurface->rcSrc.top), pSfcStateParams->dwInputFrameHeight),
-                                                        wInputHeightAlignUnit);
+
+
+    if (pSrcSurface->bInterlacedScaling && 
+        (pSrcSurface->rcSrc.bottom - pSrcSurface->rcSrc.top) == (pSrcSurface->rcDst.bottom - pSrcSurface->rcDst.top))
+    {
+        pSfcStateParams->dwSourceRegionHeight = MOS_ALIGN_CEIL(
+            MOS_MIN((uint32_t)(dwVeboxBottom - pSrcSurface->rcSrc.top), pSfcStateParams->dwInputFrameHeight),
+            wInputHeightAlignUnit);
+
+        if (pSfcStateParams->dwSourceRegionHeight > pSfcStateParams->dwInputFrameHeight)
+        {
+            pSfcStateParams->dwSourceRegionHeight -= wInputHeightAlignUnit;
+            VPHAL_RENDER_ASSERTMESSAGE("Interlaced scaling case: surface height is %d, which is not 4 align. Use floor align.", pSfcStateParams->dwInputFrameHeight);
+        }
+    }
+    else
+    {
+        pSfcStateParams->dwSourceRegionHeight = MOS_ALIGN_FLOOR(
+            MOS_MIN((uint32_t)(dwVeboxBottom - pSrcSurface->rcSrc.top), pSfcStateParams->dwInputFrameHeight),
+            wInputHeightAlignUnit);
+    }
+
     pSfcStateParams->dwSourceRegionWidth            = MOS_ALIGN_FLOOR(
                                                         MOS_MIN((uint32_t)(dwVeboxRight  - pSrcSurface->rcSrc.left), pSfcStateParams->dwInputFrameWidth),
                                                         wInputWidthAlignUnit);
@@ -1108,6 +1237,8 @@ MOS_STATUS VphalSfcState::SetSfcStateParams(
     // Size of the Scaled Region over the Render Target
     pSfcStateParams->dwScaledRegionHeight           = MOS_ALIGN_CEIL(MOS_UF_ROUND(m_renderData.fScaleY * pSfcStateParams->dwSourceRegionHeight), wOutputHeightAlignUnit);
     pSfcStateParams->dwScaledRegionWidth            = MOS_ALIGN_CEIL(MOS_UF_ROUND(m_renderData.fScaleX * pSfcStateParams->dwSourceRegionWidth), wOutputWidthAlignUnit);
+
+
 
     // Scaled region is pre-rotated. Adjust its width and height with those of the output frame
     if (m_renderData.SfcRotation == VPHAL_ROTATION_IDENTITY ||
@@ -1141,6 +1272,11 @@ MOS_STATUS VphalSfcState::SetSfcStateParams(
     {
         pSfcStateParams->bBypassXAdaptiveFilter = false;
         pSfcStateParams->bBypassYAdaptiveFilter = false;
+
+        if (MEDIASTATE_SFC_AVS_FILTER_BILINEAR == pSfcStateParams->dwAVSFilterMode)
+        {
+            VPHAL_RENDER_NORMALMESSAGE("Legacy Check: bBypassXAdaptiveFilter/bBypassYAdaptiveFilter are set to false for bilinear scaling.");
+        }
     }
     else
     {
@@ -1222,7 +1358,10 @@ MOS_STATUS VphalSfcState::SetSfcStateParams(
         else
         {
             // Swap the channel here because HW only natively supports XBGR output
-            if ((pOutSurface->Format == Format_A8R8G8B8) || (pOutSurface->Format == Format_X8R8G8B8) || (pOutSurface->Format == Format_R10G10B10A2))
+            if ((pOutSurface->Format == Format_A8R8G8B8)    ||
+                (pOutSurface->Format == Format_X8R8G8B8)    ||
+                (pOutSurface->Format == Format_R10G10B10A2) ||
+                (pOutSurface->Format == Format_A16R16G16B16))
             {
                 pSfcStateParams->fColorFillYRPixel = (float)m_colorFillColorDst.B / 255.0F;
                 pSfcStateParams->fColorFillUGPixel = (float)m_colorFillColorDst.G / 255.0F;

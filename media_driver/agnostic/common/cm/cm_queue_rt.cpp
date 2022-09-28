@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2007-2017, Intel Corporation
+* Copyright (c) 2007-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -148,7 +148,7 @@ CmQueueRT::CmQueueRT(CmDeviceRT *device,
     m_syncBufferHandle(INVALID_SYNC_BUFFER_HANDLE)
 {
     MOS_ZeroMemory(&m_mosVeHintParams, sizeof(m_mosVeHintParams));
-    MOS_QueryPerformanceFrequency(&m_CPUperformanceFrequency);
+    MosUtilities::MosQueryPerformanceFrequency(&m_CPUperformanceFrequency);
 }
 
 //*-----------------------------------------------------------------------------
@@ -264,26 +264,31 @@ int32_t CmQueueRT::Initialize()
                 }
 
 #if (_DEBUG || _RELEASE_INTERNAL)
-                MOS_USER_FEATURE_VALUE_DATA UserFeatureData = {0};
-                MOS_UserFeature_ReadValue_ID(
-                    nullptr,
-                    __MEDIA_USER_FEATURE_VALUE_SSEU_SETTING_OVERRIDE_ID,
-                    &UserFeatureData, cmHalState->osInterface->pOsContext);
-
-                // +---------------+----------------+----------------+----------------+
-                // |   EUCountMax  |   EUCountMin   |     SSCount    |   SliceCount   |
-                // +-------------24+--------------16+---------------8+---------------0+
-                if (UserFeatureData.u32Data != 0xDEADC0DE)
                 {
-                    ctxCreateOption.packed.SliceCount            = UserFeatureData.u32Data         & 0xFF;       // Bits 0-7
-                    ctxCreateOption.packed.SubSliceCount         = (UserFeatureData.u32Data >>  8) & 0xFF;       // Bits 8-15
-                    ctxCreateOption.packed.MaxEUcountPerSubSlice = (UserFeatureData.u32Data >> 16) & 0xFF;       // Bits 16-23
-                    ctxCreateOption.packed.MinEUcountPerSubSlice = (UserFeatureData.u32Data >> 24) & 0xFF;       // Bits 24-31
+                    MediaUserSettingSharedPtr   userSettingPtr = cmHalState->osInterface->pfnGetUserSettingInstance(cmHalState->osInterface);
+                    uint32_t                    value          = 0;
+                    ReadUserSettingForDebug(
+                        userSettingPtr,
+                        value,
+                        __MEDIA_USER_FEATURE_VALUE_SSEU_SETTING_OVERRIDE,
+                        MediaUserSetting::Group::Device);
+
+                    // +---------------+----------------+----------------+----------------+
+                    // |   EUCountMax  |   EUCountMin   |     SSCount    |   SliceCount   |
+                    // +-------------24+--------------16+---------------8+---------------0+
+                    if (value != 0xDEADC0DE)
+                    {
+                        ctxCreateOption.packed.SliceCount            = value         & 0xFF;       // Bits 0-7
+                        ctxCreateOption.packed.SubSliceCount         = (value >>  8) & 0xFF;       // Bits 8-15
+                        ctxCreateOption.packed.MaxEUcountPerSubSlice = (value >> 16) & 0xFF;       // Bits 16-23
+                        ctxCreateOption.packed.MinEUcountPerSubSlice = (value >> 24) & 0xFF;       // Bits 24-31
+                    }
                 }
 #endif
             }
 
             ctxCreateOption.RAMode = m_queueOption.RAMode;
+            ctxCreateOption.isRealTimePriority = m_queueOption.IsRealTimePrioriy;
 
             // Create render GPU context.
             CM_CHK_MOSSTATUS_GOTOFINISH_CMERROR(
@@ -320,6 +325,8 @@ int32_t CmQueueRT::Initialize()
 
                 m_usingVirtualEngine = true;
             }
+
+            ctxCreateOption.isRealTimePriority = m_queueOption.IsRealTimePrioriy;
 
             CM_CHK_MOSSTATUS_GOTOFINISH_CMERROR(
                 CreateGpuContext(cmHalState, MOS_GPU_CONTEXT_CM_COMPUTE,
@@ -604,7 +611,7 @@ int32_t CmQueueRT::Enqueue_RT(
     }
 
     LARGE_INTEGER nEnqueueTime;
-    if ( !(MOS_QueryPerformanceCounter( (uint64_t*)&nEnqueueTime.QuadPart )))
+    if ( !(MosUtilities::MosQueryPerformanceCounter( (uint64_t*)&nEnqueueTime.QuadPart )))
     {
         CM_ASSERTMESSAGE("Error: Query performance counter failure.");
         CmTaskInternal::Destroy(task);
@@ -684,7 +691,7 @@ int32_t CmQueueRT::Enqueue_RT(CmKernelRT* kernelArray[],
     }
 
     LARGE_INTEGER nEnqueueTime;
-    if ( !(MOS_QueryPerformanceCounter( (uint64_t*)&nEnqueueTime.QuadPart )))
+    if ( !(MosUtilities::MosQueryPerformanceCounter( (uint64_t*)&nEnqueueTime.QuadPart )))
     {
         CM_ASSERTMESSAGE("Error: Query performance counter failure.");
         CmTaskInternal::Destroy(task);
@@ -798,7 +805,7 @@ int32_t CmQueueRT::Enqueue_RT( CmKernelRT* kernelArray[],
     }
 
     LARGE_INTEGER nEnqueueTime;
-    if ( !(MOS_QueryPerformanceCounter( (uint64_t*)&nEnqueueTime.QuadPart )) )
+    if ( !(MosUtilities::MosQueryPerformanceCounter( (uint64_t*)&nEnqueueTime.QuadPart )) )
     {
         CM_ASSERTMESSAGE("Error: Query performance counter failure.");
         CmTaskInternal::Destroy(task);
@@ -897,6 +904,11 @@ CM_RT_API int32_t CmQueueRT::EnqueueWithGroup( CmTask* task, CmEvent* & event, c
     }
 
     CmTaskRT *taskRT = static_cast<CmTaskRT *>(task);
+    if(taskRT == nullptr)
+    {
+        CM_ASSERTMESSAGE("Error: Kernel array is NULL.");
+        return CM_NULL_POINTER;
+    }
     uint32_t count = 0;
     count = taskRT->GetKernelCount();
 
@@ -2299,13 +2311,13 @@ void BufferCopyThread(void* threadData)
     uint32_t offset = data->offset;
     uint64_t cpuMemCopySize = data->sysMemSize;
     uint64_t ts = 0, te = 0;
-    MOS_QueryPerformanceCounter(&ts);
+    MosUtilities::MosQueryPerformanceCounter(&ts);
     // CPU buffer copy call with wait event
     if(data->dir)
         hr = buffer->WriteBuffer(sysMem, wait_event, cpuMemCopySize, offset);
     else
         hr = buffer->ReadBuffer((unsigned char*)sysMem, wait_event, cpuMemCopySize, offset);
-    MOS_QueryPerformanceCounter(&te);
+    MosUtilities::MosQueryPerformanceCounter(&te);
     uint64_t etime = (te - ts)*1000000000 / data->cpuFrrequency;
     eventRT->ModifyStatus(CM_STATUS_FINISHED, etime);
 
@@ -2412,7 +2424,7 @@ int32_t CmQueueRT::EnqueueBufferCopy(CmBuffer* buffer, size_t offset, const unsi
         ((CopyThreadData*)data)->pCmQueueRT = this;
         ((CopyThreadData*)data)->cpuFrrequency = m_CPUperformanceFrequency;
 
-        workThread = MOS_CreateThread((void*)BufferCopyThread, data);
+        workThread = MosUtilities::MosCreateThread((void*)BufferCopyThread, data);
         if (workThread)
             hr = CM_SUCCESS;
         else
@@ -2507,7 +2519,7 @@ void CmQueueRT::PopTaskFromFlushedQueue()
         if ( event != nullptr )
         {
             LARGE_INTEGER nTime;
-            if ( !(MOS_QueryPerformanceCounter( (uint64_t*)&nTime.QuadPart )) )
+            if ( !(MosUtilities::MosQueryPerformanceCounter( (uint64_t*)&nTime.QuadPart )) )
             {
                 CM_ASSERTMESSAGE("Error: Query performace counter failure.");
             }
@@ -2586,8 +2598,8 @@ int32_t CmQueueRT::QueryFlushedTasks()
                 PCM_CONTEXT_DATA cmData = (PCM_CONTEXT_DATA)m_device->GetAccelData();
 
                 // Clear task status table in Cm Hal State
-                int32_t taskId;
-                CmEventRT*pTopTaskEvent;
+                int32_t taskId = 0;
+                CmEventRT*pTopTaskEvent = nullptr;
                 task->GetTaskEvent(pTopTaskEvent);
                 CM_CHK_NULL_GOTOFINISH_CMERROR(pTopTaskEvent);
 
@@ -2675,9 +2687,9 @@ int32_t CmQueueRT::CleanQueue( )
 
     //Used for timeout detection
     LARGE_INTEGER freq;
-    MOS_QueryPerformanceFrequency((uint64_t*)&freq.QuadPart);
+    MosUtilities::MosQueryPerformanceFrequency((uint64_t *)&freq.QuadPart);
     LARGE_INTEGER start;
-    MOS_QueryPerformanceCounter((uint64_t*)&start.QuadPart);
+    MosUtilities::MosQueryPerformanceCounter((uint64_t*)&start.QuadPart);
     int64_t timeout = start.QuadPart + (CM_MAX_TIMEOUT * freq.QuadPart * m_flushedTasks.GetCount()); //Count to timeout at
 
     while( !m_flushedTasks.IsEmpty() && status != CM_EXCEED_MAX_TIMEOUT )
@@ -2685,7 +2697,7 @@ int32_t CmQueueRT::CleanQueue( )
         QueryFlushedTasks();
 
         LARGE_INTEGER current;
-        MOS_QueryPerformanceCounter((uint64_t*)&current.QuadPart);
+        MosUtilities::MosQueryPerformanceCounter((uint64_t*)&current.QuadPart);
         if( current.QuadPart > timeout )
             status = CM_EXCEED_MAX_TIMEOUT;
     }
@@ -3459,7 +3471,7 @@ CM_RT_API int32_t CmQueueRT::EnqueueVebox(CmVebox * vebox, CmEvent* & event)
     CM_CHK_CMSTATUS_GOTOFINISH(CmTaskInternal::Create(m_device,  veboxRT, task ));
 
     LARGE_INTEGER nEnqueueTime;
-    if ( !(MOS_QueryPerformanceCounter( (uint64_t*)&nEnqueueTime.QuadPart )) )
+    if ( !(MosUtilities::MosQueryPerformanceCounter( (uint64_t*)&nEnqueueTime.QuadPart )) )
     {
         CM_ASSERTMESSAGE("Error: Query Performance counter failure.");
         hr = CM_FAILURE;

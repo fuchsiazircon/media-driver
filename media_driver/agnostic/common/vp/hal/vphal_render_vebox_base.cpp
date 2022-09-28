@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2011-2021, Intel Corporation
+* Copyright (c) 2011-2022, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -216,9 +216,9 @@ MOS_STATUS VPHAL_VEBOX_STATE::Initialize(
 {
     MOS_STATUS                          eStatus;
     PRENDERHAL_INTERFACE                pRenderHal;
-    MOS_USER_FEATURE_VALUE_DATA         UserFeatureData;
     MOS_NULL_RENDERING_FLAGS            NullRenderingFlags;
     PVPHAL_VEBOX_STATE                  pVeboxState = this;
+    uint32_t                            customValue = VPHAL_COMP_BYPASS_ENABLED;
 
     eStatus      = MOS_STATUS_SUCCESS;
     pRenderHal   = pVeboxState->m_pRenderHal;
@@ -301,34 +301,43 @@ MOS_STATUS VPHAL_VEBOX_STATE::Initialize(
         }
     }
 
+    //Initial SFC temp surface
+    if (!m_sfcTempSurface)
+    {
+        m_sfcTempSurface = MOS_New(VPHAL_SURFACE);
+        VPHAL_RENDER_CHK_NULL(m_sfcTempSurface);
+    }
+
+    if (!m_sfc2ndTempSurface)
+    {
+        m_sfc2ndTempSurface = MOS_New(VPHAL_SURFACE);
+        VPHAL_RENDER_CHK_NULL(m_sfc2ndTempSurface);
+    }
+
     // Vebox Comp Bypass is on by default
     pVeboxState->dwCompBypassMode = VPHAL_COMP_BYPASS_ENABLED;
 
     // Read user feature key to get the Composition Bypass mode
-    MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-    UserFeatureData.i32DataFlag = MOS_USER_FEATURE_VALUE_DATA_FLAG_CUSTOM_DEFAULT_VALUE_TYPE;
-
     // Vebox Comp Bypass is on by default
-    UserFeatureData.u32Data = VPHAL_COMP_BYPASS_ENABLED;
-
-    MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-        nullptr,
-        __VPHAL_BYPASS_COMPOSITION_ID,
-        &UserFeatureData,
-        m_pOsInterface->pOsContext));
-    pVeboxState->dwCompBypassMode = UserFeatureData.u32Data;
+    ReadUserSetting(
+        m_userSettingPtr,
+        pVeboxState->dwCompBypassMode,
+        __VPHAL_BYPASS_COMPOSITION,
+        MediaUserSetting::Group::Sequence,
+        customValue,
+        true);
 
     if (MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrSFCPipe) &&
         m_sfcPipeState)
     {
         // Read user feature key to Disable SFC
-        MOS_ZeroMemory(&UserFeatureData, sizeof(UserFeatureData));
-        MOS_USER_FEATURE_INVALID_KEY_ASSERT(MOS_UserFeature_ReadValue_ID(
-            nullptr,
-            __VPHAL_VEBOX_DISABLE_SFC_ID,
-            &UserFeatureData,
-            m_pOsInterface->pOsContext));
-        m_sfcPipeState->SetDisable(UserFeatureData.bData ? true : false);
+        bool disableSfc = 0;
+        ReadUserSetting(
+            m_userSettingPtr,
+            disableSfc,
+            __VPHAL_VEBOX_DISABLE_SFC,
+            MediaUserSetting::Group::Sequence);
+        m_sfcPipeState->SetDisable(disableSfc ? true : false);
     }
 
     pVeboxState->bEnableMMC = 0;
@@ -359,6 +368,11 @@ MOS_STATUS VPHAL_VEBOX_STATE::Initialize(
     pVeboxState->iPrvFrameID          = FIRST_FRAME;
     pVeboxState->bFirstFrame          = true;
 
+    // Initialize Front End CSC
+    pVeboxState->fFeCscCoeff          = (float*)MOS_AllocAndZeroMemory(sizeof(float)*9);
+    pVeboxState->fFeCscInOffset       = (float*)MOS_AllocAndZeroMemory(sizeof(float)*3);
+    pVeboxState->fFeCscOutOffset      = (float*)MOS_AllocAndZeroMemory(sizeof(float)*3);
+
 finish:
     return eStatus;
 }
@@ -375,6 +389,10 @@ void VPHAL_VEBOX_STATE::Destroy()
 
     if (pVeboxState)
     {
+        MOS_SafeFreeMemory(pVeboxState->fFeCscCoeff);
+        MOS_SafeFreeMemory(pVeboxState->fFeCscInOffset);
+        MOS_SafeFreeMemory(pVeboxState->fFeCscOutOffset);
+
         // Free VEBOX allocations
         if (MEDIA_IS_SKU(pVeboxState->m_pSkuTable, FtrVERing))
         {
@@ -675,11 +693,11 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxSetDiOutput(
     //----------------------------
     // VEBOX feature reporting
     //----------------------------
-    m_reporting->IECP    = IsIECPEnabled();
-    m_reporting->Denoise = pRenderData->bDenoise;
+     m_reporting->GetFeatures().iecp    = IsIECPEnabled();
+     m_reporting->GetFeatures().denoise = pRenderData->bDenoise;
     if (pRenderData->bDeinterlace)
     {
-        m_reporting->DeinterlaceMode =
+        m_reporting->GetFeatures().deinterlaceMode =
             (pRenderData->bSingleField && !pRenderData->bRefValid ) ?
             VPHAL_DI_REPORT_ADI_BOB :    // VEBOX BOB
             VPHAL_DI_REPORT_ADI;         // ADI
@@ -1193,7 +1211,7 @@ finish:
 //!
 MOS_STATUS VPHAL_VEBOX_STATE::VeboxFlushUpdateStateCmdBuffer()
 {
-    PRENDERHAL_INTERFACE                pRenderHal = nullptr;
+    PRENDERHAL_INTERFACE_LEGACY         pRenderHal = nullptr;
     PRENDERHAL_STATE_HEAP               pStateHeap = nullptr;
     MhwRenderInterface                  *pMhwRender = nullptr;
     PMOS_INTERFACE                      pOsInterface = nullptr;
@@ -1208,7 +1226,6 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxFlushUpdateStateCmdBuffer()
     MHW_ID_LOAD_PARAMS                  IdLoadParams = {};
     PVPHAL_VEBOX_STATE                  pVeboxState = this;
     PVPHAL_VEBOX_RENDER_DATA            pRenderData = GetLastExecRenderData();
-    MediaPerfProfiler                   *pPerfProfiler = nullptr;
     MOS_CONTEXT                         *pOsContext = nullptr;
     PMHW_MI_MMIOREGISTERS               pMmioRegisters = nullptr;
 
@@ -1219,13 +1236,13 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxFlushUpdateStateCmdBuffer()
     VPHAL_RENDER_CHK_NULL(pVeboxState->m_pRenderHal->pMhwRenderInterface->GetMmioRegisters());
     VPHAL_RENDER_CHK_NULL(pVeboxState->m_pRenderHal->pOsInterface);
     VPHAL_RENDER_CHK_NULL(pVeboxState->m_pRenderHal->pOsInterface->pOsContext);
+    VPHAL_RENDER_CHK_NULL(pVeboxState->m_pRenderHal->pRenderHalPltInterface);
 
     pRenderHal              = pVeboxState->m_pRenderHal;
     pStateHeap              = pRenderHal->pStateHeap;
     pMhwRender              = pRenderHal->pMhwRenderInterface;
     pMhwMiInterface         = pRenderHal->pMhwMiInterface;
     pOsInterface            = pRenderHal->pOsInterface;
-    pPerfProfiler           = pRenderHal->pPerfProfiler;
     pOsContext              = pOsInterface->pOsContext;
     pMmioRegisters          = pMhwRender->GetMmioRegisters();
 
@@ -1245,7 +1262,8 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxFlushUpdateStateCmdBuffer()
 
     // Initialize command buffer and insert prolog
     VPHAL_RENDER_CHK_STATUS(pRenderHal->pfnInitCommandBuffer(pRenderHal, &CmdBuffer, nullptr));
-    VPHAL_RENDER_CHK_STATUS(pPerfProfiler->AddPerfCollectStartCmd((void*)pRenderHal, pOsInterface, pRenderHal->pMhwMiInterface, &CmdBuffer));
+    
+    VPHAL_RENDER_CHK_STATUS(pRenderHal->pRenderHalPltInterface->AddPerfCollectStartCmd(pRenderHal, pOsInterface, &CmdBuffer));
 
     VPHAL_RENDER_CHK_STATUS(NullHW::StartPredicate(pRenderHal->pMhwMiInterface, &CmdBuffer));
 
@@ -1354,7 +1372,7 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxFlushUpdateStateCmdBuffer()
 
     VPHAL_RENDER_CHK_STATUS(NullHW::StopPredicate(pRenderHal->pMhwMiInterface, &CmdBuffer));
 
-    VPHAL_RENDER_CHK_STATUS(pPerfProfiler->AddPerfCollectEndCmd((void*)pRenderHal, pOsInterface, pRenderHal->pMhwMiInterface, &CmdBuffer));
+    VPHAL_RENDER_CHK_STATUS(pRenderHal->pRenderHalPltInterface->AddPerfCollectEndCmd(pRenderHal, pOsInterface, &CmdBuffer));
 
     HalOcaInterface::On1stLevelBBEnd(CmdBuffer, *pOsInterface);
 
@@ -1504,6 +1522,40 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxGetStatisticsSurfaceOffsets(
         *pStatSlice0Offset = 0;                                                     // Slice 0 input frame
         *pStatSlice1Offset = uiPitch;                                               // Slice 1 input frame
     }
+
+finish:
+    return eStatus;
+}
+
+//! \brief    Vebox get statistics surface base
+//! \details  Calculate address of statistics surface address based on the
+//!           functions which were enabled in the previous call.
+//! \param    uint8_t* pStat
+//!           [in] Pointer to Statistics surface
+//! \param    uint8_t* * pStatSlice0Base
+//!           [out] Statistics surface Slice 0 base pointer
+//! \param    uint8_t* * pStatSlice1Base
+//!           [out] Statistics surface Slice 1 base pointer
+//! \return   MOS_STATUS
+//!           Return MOS_STATUS_SUCCESS if successful, otherwise failed
+//!
+MOS_STATUS VPHAL_VEBOX_STATE::VeboxGetStatisticsSurfaceBase(
+    uint8_t * pStat,
+    uint8_t **pStatSlice0Base,
+    uint8_t **pStatSlice1Base)
+{
+    int32_t    iOffsetSlice0, iOffsetSlice1;
+    MOS_STATUS eStatus;
+
+    eStatus = MOS_STATUS_UNKNOWN;
+
+    // Calculate the offsets of Slice0 and Slice1
+    VPHAL_RENDER_CHK_STATUS(VeboxGetStatisticsSurfaceOffsets(
+        &iOffsetSlice0,
+        &iOffsetSlice1));
+
+    *pStatSlice0Base = pStat + iOffsetSlice0;  // Slice 0 current frame
+    *pStatSlice1Base = pStat + iOffsetSlice1;  // Slice 1 current frame
 
 finish:
     return eStatus;
@@ -1767,7 +1819,7 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxSendVeboxCmd_Prepare(
     PVPHAL_VEBOX_RENDER_DATA                pRenderData  = GetLastExecRenderData();
 
     // Switch GPU context to VEBOX
-    pOsInterface->pfnSetGpuContext(pOsInterface, MOS_GPU_CONTEXT_VEBOX);
+    VPHAL_RENDER_CHK_STATUS(pOsInterface->pfnSetGpuContext(pOsInterface, MOS_GPU_CONTEXT_VEBOX));
 
     // Reset allocation list and house keeping
     pOsInterface->pfnResetOsStates(pOsInterface);
@@ -1904,7 +1956,6 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxRenderVeboxCmd(
     const MHW_VEBOX_HEAP                    *pVeboxHeap = nullptr;
     PVPHAL_VEBOX_STATE                      pVeboxState = this;
     PVPHAL_VEBOX_RENDER_DATA                pRenderData = GetLastExecRenderData();
-    MediaPerfProfiler                       *pPerfProfiler = nullptr;
     MOS_CONTEXT                             *pOsContext = nullptr;
     PMHW_MI_MMIOREGISTERS                   pMmioRegisters = nullptr;
 
@@ -1914,13 +1965,13 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxRenderVeboxCmd(
     VPHAL_RENDER_CHK_NULL(pVeboxState->m_pRenderHal->pMhwMiInterface->GetMmioRegisters());
     VPHAL_RENDER_CHK_NULL(pVeboxState->m_pRenderHal->pOsInterface);
     VPHAL_RENDER_CHK_NULL(pVeboxState->m_pRenderHal->pOsInterface->pOsContext);
+    VPHAL_RENDER_CHK_NULL(pVeboxState->m_pRenderHal->pRenderHalPltInterface);
 
     eStatus                 = MOS_STATUS_SUCCESS;
     pRenderHal              = pVeboxState->m_pRenderHal;
     pMhwMiInterface         = pRenderHal->pMhwMiInterface;
     pOsInterface            = pVeboxState->m_pOsInterface;
     pVeboxInterface         = pVeboxState->m_pVeboxInterface;
-    pPerfProfiler           = pRenderHal->pPerfProfiler;
     pOsContext              = pOsInterface->pOsContext;
     pMmioRegisters          = pMhwMiInterface->GetMmioRegisters();
 
@@ -1931,13 +1982,15 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxRenderVeboxCmd(
     HalOcaInterface::On1stLevelBBStart(CmdBuffer, *pOsContext, pOsInterface->CurrentGpuContextHandle,
         *pRenderHal->pMhwMiInterface, *pMmioRegisters);
 
+    HalOcaInterface::TraceOcaSkuValue(CmdBuffer, *pOsInterface);
+
     // Add vphal param to log.
     HalOcaInterface::DumpVphalParam(CmdBuffer, *pOsContext, pRenderHal->pVphalOcaDumper);
 
     // Initialize command buffer and insert prolog
     VPHAL_RENDER_CHK_STATUS(pRenderHal->pfnInitCommandBuffer(pRenderHal, &CmdBuffer, pGenericPrologParams));
 
-    VPHAL_RENDER_CHK_STATUS(pPerfProfiler->AddPerfCollectStartCmd((void*)pRenderHal, pOsInterface, pRenderHal->pMhwMiInterface, &CmdBuffer));
+    VPHAL_RENDER_CHK_STATUS(pRenderHal->pRenderHalPltInterface->AddPerfCollectStartCmd(pRenderHal, pOsInterface, &CmdBuffer));
 
     VPHAL_RENDER_CHK_STATUS(NullHW::StartPredicate(pRenderHal->pMhwMiInterface, &CmdBuffer));
 
@@ -2104,7 +2157,7 @@ MOS_STATUS VPHAL_VEBOX_STATE::VeboxRenderVeboxCmd(
 
     VPHAL_RENDER_CHK_STATUS(NullHW::StopPredicate(pRenderHal->pMhwMiInterface, &CmdBuffer));
 
-    VPHAL_RENDER_CHK_STATUS(pPerfProfiler->AddPerfCollectEndCmd((void*)pRenderHal, pOsInterface, pRenderHal->pMhwMiInterface, &CmdBuffer));
+    VPHAL_RENDER_CHK_STATUS(pRenderHal->pRenderHalPltInterface->AddPerfCollectEndCmd(pRenderHal, pOsInterface, &CmdBuffer));
 
     HalOcaInterface::On1stLevelBBEnd(CmdBuffer, *pOsInterface);
 
@@ -2299,23 +2352,34 @@ void VPHAL_VEBOX_STATE::VeboxSetCommonRenderingFlags(
 
     pRenderData->bProgressive   = (pSrc->SampleType == SAMPLE_PROGRESSIVE);
 
-    pRenderData->bDenoise       = (pSrc->pDenoiseParams                         &&
-                                  (pSrc->pDenoiseParams->bEnableLuma            ||
-                                   pSrc->pDenoiseParams->bEnableSlimIPUDenoise  ||
-                                   pSrc->pDenoiseParams->bEnableHVSDenoise)     &&
-                                   pVeboxState->IsDnFormatSupported(pSrc));
+    if (IsDnDisabled())
+    {
+        pRenderData->bDenoise = false;
+        pRenderData->bChromaDenoise = false;
+#if VEBOX_AUTO_DENOISE_SUPPORTED
+        pRenderData->bAutoDenoise   = false;
+#endif
+    }
+    else
+    {
+        pRenderData->bDenoise = (pSrc->pDenoiseParams &&
+                                 (pSrc->pDenoiseParams->bEnableLuma ||
+                                     pSrc->pDenoiseParams->bEnableSlimIPUDenoise ||
+                                     pSrc->pDenoiseParams->bEnableHVSDenoise) &&
+                                 pVeboxState->IsDnFormatSupported(pSrc));
 
-    pRenderData->bChromaDenoise = (pSrc->pDenoiseParams                 &&
-                                   pSrc->pDenoiseParams->bEnableChroma  &&
-                                   pSrc->pDenoiseParams->bEnableLuma    &&
-                                   pVeboxState->IsDnFormatSupported(pSrc));
+        pRenderData->bChromaDenoise = (pSrc->pDenoiseParams &&
+                                       pSrc->pDenoiseParams->bEnableChroma &&
+                                       pSrc->pDenoiseParams->bEnableLuma &&
+                                       pVeboxState->IsDnFormatSupported(pSrc));
 
 #if VEBOX_AUTO_DENOISE_SUPPORTED
-    pRenderData->bAutoDenoise   = (pRenderData->bDenoise                &&
-                                   pSrc->pDenoiseParams                 &&
-                                   pSrc->pDenoiseParams->bAutoDetect    &&
-                                   pVeboxState->IsDnFormatSupported(pSrc));
+        pRenderData->bAutoDenoise = (pRenderData->bDenoise &&
+                                     pSrc->pDenoiseParams &&
+                                     pSrc->pDenoiseParams->bAutoDetect &&
+                                     pVeboxState->IsDnFormatSupported(pSrc));
 #endif
+    }
 
     // Free dDenoiseParams when DN don`t support source format
     // to avoid the possible using by mistake, 8 alignement for DN in renderhal
@@ -2477,10 +2541,12 @@ void VPHAL_VEBOX_STATE::VeboxSetRenderingFlags(
     // Need to refine later
     // Actually, behind CSC can do nothing which is related to degamma/gamma
     pRenderData->bBeCsc             = (IS_VPHAL_OUTPUT_PIPE_VEBOX(pRenderData) &&
-                                        pSrc->ColorSpace != pRenderTarget->ColorSpace);
+                                       pSrc->ColorSpace != pRenderTarget->ColorSpace &&
+                                       !pSrc->p3DLutParams);
 
     pRenderData->bProcamp           = ((IS_VPHAL_OUTPUT_PIPE_VEBOX(pRenderData) ||
-                                        IS_VPHAL_OUTPUT_PIPE_SFC(pRenderData))  &&
+                                        IS_VPHAL_OUTPUT_PIPE_SFC(pRenderData)   ||
+                                        pRenderData->b2PassesCSC)               && // 2pass CSC goes into VEBOX + render. In this case, need to anable procamp.
                                         pSrc->pProcampParams                    &&
                                         pSrc->pProcampParams->bEnabled);
 
@@ -2525,6 +2591,11 @@ void VPHAL_VEBOX_STATE::VeboxSetRenderingFlags(
         }       
     }
 
+    if (pSrc->p3DLutParams)
+    {
+        pRenderData->bBT2020TosRGB = false;
+        pRenderData->b2PassesCSC   = false;
+    }
 finish:
     return;
 }
@@ -3671,12 +3742,12 @@ sfc_sample_out:
     }
 
     // Feature reporting
-    m_reporting->IECP    = pRenderData->bIECP;
-    m_reporting->Denoise = pRenderData->bDenoise;
+    m_reporting->GetFeatures().iecp    = pRenderData->bIECP;
+    m_reporting->GetFeatures().denoise = pRenderData->bDenoise;
 
     if (pRenderData->bDeinterlace)
     {
-        m_reporting->DeinterlaceMode =
+        m_reporting->GetFeatures().deinterlaceMode =
             (pRenderData->bSingleField &&
                 (!pRenderData->bRefValid  ||
                 pSrcSurface->pDeinterlaceParams->DIMode == DI_MODE_BOB)) ?
@@ -3725,9 +3796,9 @@ finish:
     {   //set 2passcsc outputpipe to VPHAL_OUTPUT_PIPE_MODE_COMP for final report.
         SET_VPHAL_OUTPUT_PIPE(pRenderData, VPHAL_OUTPUT_PIPE_MODE_COMP);
     }
-    m_reporting->OutputPipeMode = pRenderData->OutputPipe;
-    m_reporting->VEFeatureInUse = !pRenderData->bVeboxBypass;
-    m_reporting->DiScdMode      = pRenderData->VeboxDNDIParams.bSyntheticFrame;
+    m_reporting->GetFeatures().outputPipeMode = pRenderData->OutputPipe;
+    m_reporting->GetFeatures().veFeatureInUse = !pRenderData->bVeboxBypass;
+    m_reporting->GetFeatures().diScdMode      = pRenderData->VeboxDNDIParams.bSyntheticFrame;
 
     return eStatus;
 }
@@ -3860,7 +3931,7 @@ bool VPHAL_VEBOX_STATE::VeboxIs2PassesCSCNeeded(
             (pRenderTarget->ColorSpace == CSpace_stRGB)           ||
             (pRenderTarget->ColorSpace == CSpace_sRGB))
         {
-            b2PassesCSCNeeded = true;
+            b2PassesCSCNeeded = (pRenderData->bHdr3DLut || pSrc->p3DLutParams) ? false : true;
         }
     }
 
@@ -3883,12 +3954,12 @@ finish:
 //!
 void VPHAL_VEBOX_STATE::CopyFeatureReporting(VphalFeatureReport* pReporting)
 {
-    pReporting->IECP            = m_reporting->IECP;
-    pReporting->Denoise         = m_reporting->Denoise;
-    pReporting->DeinterlaceMode = m_reporting->DeinterlaceMode;
-    pReporting->OutputPipeMode  = m_reporting->OutputPipeMode;
-    pReporting->VPMMCInUse      = bEnableMMC;
-    pReporting->VEFeatureInUse  = m_reporting->VEFeatureInUse;
+    pReporting->GetFeatures().iecp                  = m_reporting->GetFeatures().iecp;
+    pReporting->GetFeatures().denoise               = m_reporting->GetFeatures().denoise;
+    pReporting->GetFeatures().deinterlaceMode       = m_reporting->GetFeatures().deinterlaceMode;
+    pReporting->GetFeatures().outputPipeMode        = m_reporting->GetFeatures().outputPipeMode;
+    pReporting->GetFeatures().vpMMCInUse            = bEnableMMC;
+    pReporting->GetFeatures().veFeatureInUse        = m_reporting->GetFeatures().veFeatureInUse;
 }
 
 //!
@@ -3900,15 +3971,15 @@ void VPHAL_VEBOX_STATE::CopyFeatureReporting(VphalFeatureReport* pReporting)
 void VPHAL_VEBOX_STATE::CopyResourceReporting(VphalFeatureReport* pReporting)
 {
     // Report Vebox intermediate surface
-    pReporting->FFDICompressible   = m_reporting->FFDICompressible;
-    pReporting->FFDICompressMode   = m_reporting->FFDICompressMode;
-    pReporting->FFDNCompressible   = m_reporting->FFDNCompressible;
-    pReporting->FFDNCompressMode   = m_reporting->FFDNCompressMode;
-    pReporting->STMMCompressible   = m_reporting->STMMCompressible;
-    pReporting->STMMCompressMode   = m_reporting->STMMCompressMode;
-    pReporting->ScalerCompressible = m_reporting->ScalerCompressible;
-    pReporting->ScalerCompressMode = m_reporting->ScalerCompressMode;
-    pReporting->DiScdMode          = m_reporting->DiScdMode;
+    pReporting->GetFeatures().ffdiCompressible   = m_reporting->GetFeatures().ffdiCompressible;
+    pReporting->GetFeatures().ffdiCompressMode   = m_reporting->GetFeatures().ffdiCompressMode;
+    pReporting->GetFeatures().ffdnCompressible   = m_reporting->GetFeatures().ffdnCompressible;
+    pReporting->GetFeatures().ffdnCompressMode   = m_reporting->GetFeatures().ffdnCompressMode;
+    pReporting->GetFeatures().stmmCompressible   = m_reporting->GetFeatures().stmmCompressible;
+    pReporting->GetFeatures().stmmCompressMode   = m_reporting->GetFeatures().stmmCompressMode;
+    pReporting->GetFeatures().scalerCompressible = m_reporting->GetFeatures().scalerCompressible;
+    pReporting->GetFeatures().scalerCompressMode = m_reporting->GetFeatures().scalerCompressMode;
+    pReporting->GetFeatures().diScdMode          = m_reporting->GetFeatures().diScdMode;
 }
 
 //!
@@ -3973,7 +4044,9 @@ MOS_STATUS VPHAL_VEBOX_STATE::AllocateSfcTempSurfaces(
     eStatus                 = MOS_STATUS_SUCCESS;
     pVeboxState             = (PVPHAL_VEBOX_STATE)pRenderer->pRender[VPHAL_RENDER_ID_VEBOX + pRenderer->uiCurrentChannel];
     pOsInterface            = pRenderer->GetOsInterface();
-    pSfcTempSurface         = &pVeboxState->SfcTempSurface;
+    pSfcTempSurface         = pVeboxState->m_sfcTempSurface;
+
+    VPHAL_RENDER_CHK_NULL(pSfcTempSurface);
 
     // Copy rect sizes so that if input surface state needs to adjust,
     // output surface can be adjustted also.
@@ -4009,12 +4082,12 @@ MOS_STATUS VPHAL_VEBOX_STATE::AllocateSfcTempSurfaces(
     {
         if (!pSfcTempSurface->pLumaKeyParams)
         {
-            pSfcTempSurface->pLumaKeyParams = (PVPHAL_LUMAKEY_PARAMS)MOS_AllocAndZeroMemory(sizeof(PVPHAL_LUMAKEY_PARAMS));
+            pSfcTempSurface->pLumaKeyParams = (PVPHAL_LUMAKEY_PARAMS)MOS_AllocAndZeroMemory(sizeof(VPHAL_LUMAKEY_PARAMS));
             VPHAL_RENDER_CHK_NULL(pSfcTempSurface->pLumaKeyParams);
         }
 
-        MOS_SecureMemcpy(pSfcTempSurface->pLumaKeyParams, sizeof(PVPHAL_LUMAKEY_PARAMS),
-            pInSurface->pLumaKeyParams, sizeof(PVPHAL_LUMAKEY_PARAMS));
+        MOS_SecureMemcpy(pSfcTempSurface->pLumaKeyParams, sizeof(VPHAL_LUMAKEY_PARAMS),
+            pInSurface->pLumaKeyParams, sizeof(VPHAL_LUMAKEY_PARAMS));
     }
     else
     {
@@ -4075,7 +4148,9 @@ MOS_STATUS VPHAL_VEBOX_STATE::AllocateSfc2ndTempSurfaces(
     eStatus                 = MOS_STATUS_SUCCESS;
     pVeboxState             = (PVPHAL_VEBOX_STATE)pRenderer->pRender[VPHAL_RENDER_ID_VEBOX + pRenderer->uiCurrentChannel];
     pOsInterface            = pRenderer->GetOsInterface();
-    pSfcTempSurface         = &pVeboxState->Sfc2ndTempSurface;
+    pSfcTempSurface         = pVeboxState->m_sfc2ndTempSurface;
+
+    VPHAL_RENDER_CHK_NULL(pSfcTempSurface);
 
     // Copy rect sizes so that if input surface state needs to adjust,
     // output surface can be adjustted also.
@@ -4109,12 +4184,12 @@ MOS_STATUS VPHAL_VEBOX_STATE::AllocateSfc2ndTempSurfaces(
     {
         if (!pSfcTempSurface->pLumaKeyParams)
         {
-            pSfcTempSurface->pLumaKeyParams = (PVPHAL_LUMAKEY_PARAMS)MOS_AllocAndZeroMemory(sizeof(PVPHAL_LUMAKEY_PARAMS));
+            pSfcTempSurface->pLumaKeyParams = (PVPHAL_LUMAKEY_PARAMS)MOS_AllocAndZeroMemory(sizeof(VPHAL_LUMAKEY_PARAMS));
             VPHAL_RENDER_CHK_NULL(pSfcTempSurface->pLumaKeyParams);
         }
 
-        MOS_SecureMemcpy(pSfcTempSurface->pLumaKeyParams, sizeof(PVPHAL_LUMAKEY_PARAMS),
-            pInSurface->pLumaKeyParams, sizeof(PVPHAL_LUMAKEY_PARAMS));
+        MOS_SecureMemcpy(pSfcTempSurface->pLumaKeyParams, sizeof(VPHAL_LUMAKEY_PARAMS),
+            pInSurface->pLumaKeyParams, sizeof(VPHAL_LUMAKEY_PARAMS));
     }
     else
     {
@@ -4142,6 +4217,33 @@ MOS_STATUS VPHAL_VEBOX_STATE::AllocateSfc2ndTempSurfaces(
 finish:
     return eStatus;
 }
+
+void VPHAL_VEBOX_STATE::DestorySfcTempSurface()
+{
+    if (m_sfcTempSurface)
+    {
+        m_pOsInterface->pfnFreeResource(
+            m_pOsInterface,
+            &m_sfcTempSurface->OsResource);
+        MOS_FreeMemAndSetNull(m_sfcTempSurface->pBlendingParams);
+        MOS_FreeMemAndSetNull(m_sfcTempSurface->pLumaKeyParams);
+        MOS_Delete(m_sfcTempSurface);
+        m_sfcTempSurface = nullptr;
+    }
+
+    // Free SFC temp surface
+    if (m_sfc2ndTempSurface)
+    {
+        m_pOsInterface->pfnFreeResource(
+            m_pOsInterface,
+            &m_sfc2ndTempSurface->OsResource);
+        MOS_FreeMemAndSetNull(m_sfc2ndTempSurface->pBlendingParams);
+        MOS_FreeMemAndSetNull(m_sfc2ndTempSurface->pLumaKeyParams);
+        MOS_Delete(m_sfc2ndTempSurface);
+        m_sfc2ndTempSurface = nullptr;
+    }
+}
+
 MOS_STATUS VpHal_VeboxAllocateTempSurfaces(
     VphalRenderer                   *pRenderer,
     PCVPHAL_RENDER_PARAMS           pcRenderParams,
@@ -4173,6 +4275,12 @@ MOS_STATUS VpHal_VeboxAllocateTempSurfaces(
     dwSurfaceHeight     = pInSurface->dwHeight;
     surfaceFormat       = pOutSurface->Format;
     surfaceColorSpace   = pOutSurface->ColorSpace;
+
+    if (IS_YUV_FORMAT(pOutSurface->Format))
+    {
+        surfaceFormat       = Format_R10G10B10A2;
+        surfaceColorSpace   = (IS_COLOR_SPACE_BT2020(pOutSurface->ColorSpace)) ? CSpace_BT2020_RGB : CSpace_sRGB;
+    }
 
     // Hdr intermediate surface should be Y tile for best performance
     VPHAL_RENDER_CHK_STATUS(VpHal_ReAllocateSurface(
@@ -4274,6 +4382,7 @@ MOS_STATUS VpHal_RndrRenderVebox(
     RECT                     rcTempIn       = {};
     PVPHAL_VEBOX_STATE       pVeboxState    = nullptr;
     PVPHAL_VEBOX_RENDER_DATA pRenderData    = nullptr;
+    bool                     bVeboxOutput   = false;
 
     //------------------------------------------------------
     VPHAL_RENDER_ASSERT(pRenderer);
@@ -4289,11 +4398,14 @@ MOS_STATUS VpHal_RndrRenderVebox(
     pVeboxState             = (PVPHAL_VEBOX_STATE)pRenderState;
     pRenderData             = pVeboxState->GetLastExecRenderData();
     pInSurface              = (PVPHAL_SURFACE)pRenderPassData->pSrcSurface;
+    bVeboxOutput            = false;
 
     pRenderPassData->bOutputGenerated  = false;
 
     VPHAL_RENDER_CHK_NULL(pRenderState);
     VPHAL_RENDER_CHK_NULL(pVeboxState);
+    VPHAL_RENDER_CHK_NULL(pVeboxState->m_sfcTempSurface);
+    VPHAL_RENDER_CHK_NULL(pVeboxState->m_sfc2ndTempSurface);
     VPHAL_RENDER_ASSERT(pRenderState->GetRenderHalInterface());
 
     pRenderPassData->bCompNeeded  = true;
@@ -4451,7 +4563,7 @@ MOS_STATUS VpHal_RndrRenderVebox(
             pInSurface->rcDst     = rcTempOut;
 
             VPHAL_RENDER_CHK_STATUS(pVeboxState->AllocateSfcTempSurfaces(pRenderer, pcRenderParams, pRenderData, pInSurface, pOutSurface));
-            pOutSurface = &pVeboxState->SfcTempSurface;
+            pOutSurface = pVeboxState->m_sfcTempSurface;
             // Reset rendering flags for SFC since output surface changed
             pVeboxState->m_sfcPipeState->SetRenderingFlags(
                 pcRenderParams->pColorFillParams,
@@ -4461,16 +4573,29 @@ MOS_STATUS VpHal_RndrRenderVebox(
                 pRenderData);
         }
 
+        pRenderPassData->pOutSurface    = pOutSurface;
+
+        bVeboxOutput = IS_VPHAL_OUTPUT_PIPE_VEBOX(pRenderData);
         if (pRenderData->bHdr3DLut)
         {
-            VpHal_VeboxAllocateTempSurfaces(pRenderer, pcRenderParams, pRenderData, pcRenderParams->pSrc[0], pcRenderParams->pTarget[0], &pRenderer->IntermediateSurface);
-            SET_VPHAL_OUTPUT_PIPE(pRenderData, VPHAL_OUTPUT_PIPE_MODE_VEBOX);
-            SET_VEBOX_EXECUTION_MODE(pVeboxState->m_pVeboxExecState, VEBOX_EXEC_MODE_0);
-            pOutSurface                     = &pRenderer->IntermediateSurface;
-            pRenderData->pRenderTarget      = &pRenderer->IntermediateSurface;
+            PVPHAL_SURFACE pTargetSurface = (PVPHAL_SURFACE)pcRenderParams->pTarget[0];
+            // If VEBOX output, write the output to render target
+            if (bVeboxOutput)
+            {
+                pRenderData->pRenderTarget       = pTargetSurface;
+                pRenderPassData->pOutSurface     = pTargetSurface;
+            }
+            else
+            {
+                VpHal_VeboxAllocateTempSurfaces(pRenderer, pcRenderParams, pRenderData, pcRenderParams->pSrc[0], pcRenderParams->pTarget[0], &pRenderer->IntermediateSurface);
+                SET_VPHAL_OUTPUT_PIPE(pRenderData, VPHAL_OUTPUT_PIPE_MODE_VEBOX);
+                SET_VEBOX_EXECUTION_MODE(pVeboxState->m_pVeboxExecState, VEBOX_EXEC_MODE_0);
+                pOutSurface                       = &pRenderer->IntermediateSurface;
+                pRenderData->pRenderTarget        = &pRenderer->IntermediateSurface;
+                // If VEBOX does not output directly, write the output to intermediate surface
+                pRenderPassData->pOutSurface      = pOutSurface;
+            }
         }
-
-        pRenderPassData->pOutSurface    = pOutSurface;
 
         //Disable cache for output surface in vebox only condition
         if (IS_VPHAL_OUTPUT_PIPE_VEBOX(pRenderData))
@@ -4486,7 +4611,7 @@ MOS_STATUS VpHal_RndrRenderVebox(
 
         if (pVeboxState->m_sfcPipeState && (pRenderPassData->bSFCScalingOnly || pVeboxState->m_sfcPipeState->m_bSFC2Pass))
         {
-            pInSurface = &pVeboxState->SfcTempSurface;
+            pInSurface = pVeboxState->m_sfcTempSurface;
             pInSurface->rcMaxSrc = pInSurface->rcSrc;
             pInSurface->rcDst    = rcTempIn;
             pInSurface->ScalingMode = pRenderPassData->pSrcSurface->ScalingMode;
@@ -4519,14 +4644,14 @@ MOS_STATUS VpHal_RndrRenderVebox(
             if (pRenderPassData->bSFCScalingOnly)
             {// only the multi-layers use the SFC 2pass need the second sfc tempsurfaces.
                 VPHAL_RENDER_CHK_STATUS(pVeboxState->AllocateSfc2ndTempSurfaces(pRenderer, pcRenderParams, pRenderData, pInSurface, pOutSurface));
-                pRenderPassData->pOutSurface = &pVeboxState->Sfc2ndTempSurface;
+                pRenderPassData->pOutSurface = pVeboxState->m_sfc2ndTempSurface;
                 // Reset rendering flags for SFC since output surface changed
                 pVeboxState->m_sfcPipeState->SetRenderingFlags(
-                  pcRenderParams->pColorFillParams,
-                  pcRenderParams->pCompAlpha,
-                  pInSurface,
-                  pRenderPassData->pOutSurface,
-                  pRenderData);
+                    pcRenderParams->pColorFillParams,
+                    pcRenderParams->pCompAlpha,
+                    pInSurface,
+                    pRenderPassData->pOutSurface,
+                    pRenderData);
             }
             else
             {   // reset the output surface as targetsurface.
@@ -4551,7 +4676,7 @@ MOS_STATUS VpHal_RndrRenderVebox(
             pRenderPassData->bOutputGenerated = true;
         }
 
-        if (pRenderData->bHdr3DLut)
+        if (pRenderData->bHdr3DLut && !bVeboxOutput)
         {
             pRenderPassData->bOutputGenerated   = true;
             pRenderPassData->bCompNeeded        = true;
@@ -4568,7 +4693,7 @@ MOS_STATUS VpHal_RndrRenderVebox(
 
 finish:
     VPHAL_RENDER_NORMALMESSAGE("VPOutputPipe = %d, VEFeatureInUse = %d", 
-        pRenderer->GetReport()->OutputPipeMode, pRenderer->GetReport()->VEFeatureInUse);    
+        pRenderer->GetReport()->GetFeatures().outputPipeMode, pRenderer->GetReport()->GetFeatures().veFeatureInUse);
 
     return eStatus;
 }
@@ -4624,6 +4749,11 @@ VPHAL_VEBOX_STATE::VPHAL_VEBOX_STATE(
         fCscInOffset[i] = 0.0f;
         fCscOutOffset[i] = 0.0f;
     }
+
+    // Front End CSC
+    fFeCscCoeff                = nullptr;
+    fFeCscInOffset             = nullptr;
+    fFeCscOutOffset            = nullptr;
 
     for (i = 0; i < 2; i++)
     {
@@ -4732,7 +4862,6 @@ VPHAL_VEBOX_STATE::VPHAL_VEBOX_STATE(
     RenderGpuContext = pOsInterface ? (pOsInterface->CurrentGpuContextOrdinal) : MOS_GPU_CONTEXT_RENDER;
 
     Vebox3DLookUpTables = { };
-    SfcTempSurface      = { };
 
     m_hvsDenoiser         = nullptr;
     m_hvsKernelBinary     = nullptr;
@@ -4792,6 +4921,9 @@ VPHAL_VEBOX_STATE::~VPHAL_VEBOX_STATE()
         MOS_Delete(m_sfcPipeState);
         m_sfcPipeState = nullptr;
     }
+
+    // Free SFC temp surface
+    DestorySfcTempSurface();
 
     MOS_Delete(m_hvsDenoiser);
 }
@@ -4966,15 +5098,15 @@ bool VPHAL_VEBOX_STATE::IS_OUTPUT_PIPE_VEBOX_FEASIBLE(PVPHAL_VEBOX_STATE _pVebox
          RECT1_CONTAINS_RECT2(rcMaxSrc, rcSrc) %d, \
          rcSrc.top %d \
          rcSrc.left %d \
-         SAME_SIZE_RECT(rcDst, pTarget[0]->rcDst) %p, \
+         SAME_SIZE_RECT(rcDst, pTarget[0]->rcDst) %d, \
          pIEFParams %d, \
          SampleType %d, \
-         Rotation %p, \
+         Rotation %d, \
          bQueryVariance %d, \
-         IsFormatSupported %p, \
+         IsFormatSupported %d, \
          IsRTFormatSupported %d, \
          VeboxIs2PassesCSCNeeded %d, \
-         AlphaMode %p, \
+         AlphaMode %d, \
          rcDst.top %d, \
          rcDst.left %d",
         _pVeboxState->dwCompBypassMode,
@@ -5078,6 +5210,7 @@ MOS_STATUS VPHAL_VEBOX_RENDER_DATA::Init()
     bTFF           = false;
     bTopField      = false;
     bBeCsc         = false;
+    bFeCsc         = false;
     bVeboxBypass   = false;
     b60fpsDi       = false;
     bQueryVariance = false;

@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2009-2020, Intel Corporation
+* Copyright (c) 2009-2022, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -79,10 +79,11 @@ VAStatus     DdiVp_DestroySrcParams(PDDI_VP_CONTEXT pVpCtx);
 VAStatus     DdiVp_DestroyTargetParams(PDDI_VP_CONTEXT pVpCtx);
 VAStatus     DdiVp_DestroyRenderParams(PDDI_VP_CONTEXT pVpCtx);
 VAStatus     DdiVp_InitCtx(VADriverContextP, PDDI_VP_CONTEXT);
-VAStatus     DdiVp_UpdateFilterParamBuffer(PDDI_VP_CONTEXT, uint32_t, int32_t, void *, uint32_t, DDI_VP_STATE*);
+VAStatus     DdiVp_UpdateFilterParamBuffer(VADriverContextP, PDDI_VP_CONTEXT, uint32_t, int32_t, void *, uint32_t, DDI_VP_STATE*);
 VAStatus     DdiVp_ClearFilterParamBuffer(PDDI_VP_CONTEXT , uint32_t, DDI_VP_STATE);
 VAStatus     DdiVp_SetProcFilterDinterlaceParams(PDDI_VP_CONTEXT, uint32_t, VAProcFilterParameterBufferDeinterlacing*);
 VAStatus     DdiVp_SetProcFilterDenoiseParams(PDDI_VP_CONTEXT, uint32_t, VAProcFilterParameterBuffer*);
+VAStatus     DdiVp_SetProcFilterHVSDenoiseParams(PDDI_VP_CONTEXT, uint32_t, VAProcFilterParameterBufferHVSNoiseReduction*);
 VAStatus     DdiVp_SetProcFilterSharpnessParams(PDDI_VP_CONTEXT, uint32_t, VAProcFilterParameterBuffer*);
 VAStatus     DdiVp_SetProcFilterColorBalanceParams(PDDI_VP_CONTEXT, uint32_t, VAProcFilterParameterBufferColorBalance*, uint32_t );
 VAStatus     DdiVp_SetProcFilterSkinToneEnhancementParams(PDDI_VP_CONTEXT, uint32_t, VAProcFilterParameterBuffer*);
@@ -94,7 +95,9 @@ VAStatus     DdiVp_UpdateProcPipelineForwardReferenceFrames(PDDI_VP_CONTEXT pVpC
 VAStatus     DdiVp_UpdateProcPipelineBackwardReferenceFrames(PDDI_VP_CONTEXT pVpCtx, VADriverContextP pVaDrvCtx, PVPHAL_SURFACE pVpHalSrcSurf, VAProcPipelineParameterBuffer* pPipelineParam);
 VAStatus     DdiVp_UpdateVphalTargetSurfColorSpace(VADriverContextP, PDDI_VP_CONTEXT, VAProcPipelineParameterBuffer*, uint32_t targetIndex);
 VAStatus     DdiVp_BeginPictureInt(VADriverContextP pVaDrvCtx, PDDI_VP_CONTEXT pVpCtx, VASurfaceID vaSurfID);
-
+#if VA_CHECK_VERSION(1, 12, 0)
+VAStatus     DdiVp_SetProcFilter3DLutParams(VADriverContextP pVaDrvCtx, PDDI_VP_CONTEXT pVpCtx, uint32_t uSurfIndex, VAProcFilterParameterBuffer3DLUT* p3DLutParamBuff);
+#endif
 #if (VA_MAJOR_VERSION < 1)
 VAStatus     DdiVp_GetColorSpace(PVPHAL_SURFACE pVpHalSurf, VAProcColorStandardType colorStandard, uint32_t flag);
 #else
@@ -261,6 +264,9 @@ MOS_FORMAT VpGetFormatFromMediaFormat(DDI_MEDIA_FORMAT mf)
         format = Format_Y416;
         break;
     case Media_Format_AYUV:
+#if VA_CHECK_VERSION(1, 13, 0)
+    case Media_Format_XYUV:
+#endif
         format = Format_AYUV;
         break;
     case Media_Format_Y8:
@@ -405,6 +411,11 @@ DdiVp_DestroySrcParams(PDDI_VP_CONTEXT pVpCtx)
                     MOS_FreeMemAndSetNull(pVpCtx->pVpHalRenderParams->pSrc[uSurfIndex]->pLumaKeyParams);
                     MOS_FreeMemAndSetNull(pVpCtx->pVpHalRenderParams->pSrc[uSurfIndex]->pColorPipeParams);
                     MOS_FreeMemAndSetNull(pVpCtx->pVpHalRenderParams->pSrc[uSurfIndex]->pHDRParams);
+                    if (pVpCtx->pVpHalRenderParams->pSrc[uSurfIndex]->p3DLutParams)
+                    {
+                        MOS_FreeMemAndSetNull(pVpCtx->pVpHalRenderParams->pSrc[uSurfIndex]->p3DLutParams->pExt3DLutSurface);
+                    }
+                    MOS_FreeMemAndSetNull(pVpCtx->pVpHalRenderParams->pSrc[uSurfIndex]->p3DLutParams);
                     DdiVp_DestroyVpHalSurface(pVpCtx->pVpHalRenderParams->pSrc[uSurfIndex]);
                     pVpCtx->pVpHalRenderParams->pSrc[uSurfIndex] = nullptr;
                 }
@@ -981,7 +992,7 @@ DdiVp_SetProcPipelineParams(
     uint32_t                    uChromaSitingFlags;
     VAStatus                    vaStatus;
     MOS_STATUS                  eStatus;
-    DDI_VP_STATE                vpStateFlags;
+    DDI_VP_STATE                vpStateFlags = {};
     PMOS_INTERFACE              pOsInterface;
 
     VP_DDI_FUNCTION_ENTER;
@@ -998,8 +1009,6 @@ DdiVp_SetProcPipelineParams(
     uSurfIndex          = 0;
     pOsInterface        = pVpCtx->pVpHal->GetOsInterface();
     uInterpolationflags = 0;
-
-    memset(&vpStateFlags, 0, sizeof(vpStateFlags));
 
     DDI_CHK_NULL(pMediaSrcSurf, "Null pMediaSrcSurf.", VA_STATUS_ERROR_INVALID_BUFFER);
     DDI_CHK_NULL(pOsInterface, "Null pOsInterface.", VA_STATUS_ERROR_INVALID_BUFFER);
@@ -1235,7 +1244,7 @@ DdiVp_SetProcPipelineParams(
               && pVpHalSrcSurf->SurfType != SURF_IN_PRIMARY))
         {
             // Pass the filter type
-            vaStatus = DdiVp_UpdateFilterParamBuffer(pVpCtx, uSurfIndex, filter_param->type, pData, pFilterBuf->uiNumElements, &vpStateFlags);
+            vaStatus = DdiVp_UpdateFilterParamBuffer(pVaDrvCtx, pVpCtx, uSurfIndex, filter_param->type, pData, pFilterBuf->uiNumElements, &vpStateFlags);
             DDI_CHK_RET(vaStatus, "Failed to update parameter buffer!");
         }
     }
@@ -1760,7 +1769,7 @@ DdiVp_InitVpHal(
 {
     PERF_UTILITY_AUTO(__FUNCTION__, PERF_VP, PERF_LEVEL_DDI);
 
-    VphalState                *pVpHal;
+    VpBase                    *pVpHal;
     VphalSettings             VpHalSettings;
 
     VAStatus                  vaStatus;
@@ -1774,7 +1783,7 @@ DdiVp_InitVpHal(
 
     // Create VpHal state
     MOS_STATUS eStatus = MOS_STATUS_UNKNOWN;
-    pVpHal = VphalState::VphalStateFactory( nullptr, &(pVpCtx->MosDrvCtx), &eStatus);
+    pVpHal = VpBase::VphalStateFactory( nullptr, &(pVpCtx->MosDrvCtx), &eStatus);
 
     if (pVpHal && MOS_FAILED(eStatus))
     {
@@ -2101,6 +2110,7 @@ DdiVp_UpdateVphalTargetSurfColorSpace(
 //////////////////////////////////////////////////////////////////////////////////////////////
 //! \purpose Setup the appropriate filter params for VPHAL input surface based on Filter type
 //! \params
+//! [in]  pVaDrvCtx : Driver context
 //! [in]  pVpCtx : VP context
 //! [in]  uSurfIndex : uSurfIndex to the input surface array
 //! [in]  FilterType : Filter type
@@ -2112,6 +2122,7 @@ DdiVp_UpdateVphalTargetSurfColorSpace(
 //////////////////////////////////////////////////////////////////////////////////////////////
 VAStatus
 DdiVp_UpdateFilterParamBuffer(
+        VADriverContextP    pVaDrvCtx,
         PDDI_VP_CONTEXT     pVpCtx,
         uint32_t            uSurfIndex,
         int32_t             FilterType,
@@ -2140,6 +2151,13 @@ DdiVp_UpdateFilterParamBuffer(
                                             pVpCtx,
                                             uSurfIndex,
                                             (VAProcFilterParameterBuffer*) pData);
+            break;
+        case VAProcFilterHVSNoiseReduction:
+            vpStateFlags->bDenoiseEnable = true;
+            vaStatus = DdiVp_SetProcFilterHVSDenoiseParams(
+                                            pVpCtx,
+                                            uSurfIndex,
+                                            (VAProcFilterParameterBufferHVSNoiseReduction*) pData);
             break;
         case VAProcFilterSharpening:
             vpStateFlags->bIEFEnable = true;
@@ -2175,6 +2193,15 @@ DdiVp_UpdateFilterParamBuffer(
                                             uSurfIndex,
                                             (VAProcFilterParameterBufferHDRToneMapping*) pData);
             break;
+#if VA_CHECK_VERSION(1, 12, 0)
+        case VAProcFilter3DLUT:
+            vaStatus = DdiVp_SetProcFilter3DLutParams(
+                                            pVaDrvCtx,
+                                            pVpCtx,
+                                            uSurfIndex,
+                                            (VAProcFilterParameterBuffer3DLUT*) pData);
+            break;
+#endif
         case VAProcFilterNone:
             vaStatus = VA_STATUS_ERROR_INVALID_PARAMETER;
             break;
@@ -2437,6 +2464,89 @@ DdiVp_SetProcFilterDenoiseParams(
     return VA_STATUS_SUCCESS;
 }
 
+////////////////////////////////////////////////////////////////////////////////
+//! \purpose Set DN filter params for VPHAL input surface
+//! \params
+//! [in]  pVpCtx : VP context
+//! [in]  uSurfIndex : uSurfIndex to the input surface array
+//! [in]  pDnParamBuff : Pointer to DN param buffer data
+//! [out] None
+//! \returns VA_STATUS_SUCCESS if call succeeds
+////////////////////////////////////////////////////////////////////////////////
+VAStatus
+DdiVp_SetProcFilterHVSDenoiseParams(
+    PDDI_VP_CONTEXT                                  pVpCtx,
+    uint32_t                                         uSurfIndex,
+    VAProcFilterParameterBufferHVSNoiseReduction*    pHVSDnParamBuff)
+{
+    PVPHAL_RENDER_PARAMS      pVpHalRenderParams = nullptr;
+    PVPHAL_SURFACE            pSrc = nullptr;
+
+    VP_DDI_FUNCTION_ENTER;
+    DDI_CHK_NULL(pVpCtx, "Null pVpCtx.", VA_STATUS_ERROR_INVALID_CONTEXT);
+    DDI_CHK_NULL(pHVSDnParamBuff,
+                "Null pHVSDnParamBuff.",
+                     VA_STATUS_ERROR_INVALID_PARAMETER);
+
+    // initialize
+    pVpHalRenderParams = VpGetRenderParams(pVpCtx);
+    DDI_CHK_NULL(pVpHalRenderParams,
+                    "Null pVpHalRenderParams.",
+                     VA_STATUS_ERROR_INVALID_PARAMETER);
+    pSrc = pVpHalRenderParams->pSrc[uSurfIndex];
+    DDI_CHK_NULL(pSrc, "Null pSrc.", VA_STATUS_ERROR_INVALID_SURFACE);
+
+    if (nullptr == pSrc->pDenoiseParams)
+    {
+        pSrc->pDenoiseParams = (PVPHAL_DENOISE_PARAMS)MOS_AllocAndZeroMemory(sizeof(VPHAL_DENOISE_PARAMS));
+    }
+    DDI_CHK_NULL(pSrc->pDenoiseParams, "pDenoiseParams MOS_AllocAndZeroMemory failed.", VA_STATUS_ERROR_ALLOCATION_FAILED);
+    
+    // Luma and chroma denoise should be always enabled when noise reduction is needed
+    pSrc->pDenoiseParams->bEnableLuma       = true;
+    pSrc->pDenoiseParams->bEnableChroma     = true;
+    pSrc->pDenoiseParams->bEnableHVSDenoise = true;
+    
+    switch (pHVSDnParamBuff->mode)
+    {
+        case VA_PROC_HVS_DENOISE_AUTO_SUBJECTIVE:
+            pSrc->pDenoiseParams->HVSDenoise.Mode = HVSDENOISE_AUTO_SUBJECTIVE;
+            pSrc->pDenoiseParams->bAutoDetect     = true;
+            break;
+        case VA_PROC_HVS_DENOISE_MANUAL:
+            pSrc->pDenoiseParams->HVSDenoise.Mode = HVSDENOISE_MANUAL;
+            break;
+        case VA_PROC_HVS_DENOISE_DEFAULT:
+        case VA_PROC_HVS_DENOISE_AUTO_BDRATE:
+        default:
+            pSrc->pDenoiseParams->HVSDenoise.Mode = HVSDENOISE_AUTO_BDRATE;
+            pSrc->pDenoiseParams->bAutoDetect     = true;
+    }// switch (pHVSDnParamBuff->mode)
+
+    if (pSrc->pDenoiseParams->HVSDenoise.Mode == HVSDENOISE_AUTO_BDRATE)
+    {
+        pSrc->pDenoiseParams->HVSDenoise.QP       = pHVSDnParamBuff->qp;
+        if (pSrc->pDenoiseParams->HVSDenoise.QP == 0)
+        {
+            //If didn't set value, HVS Auto Bdrate Mode default qp 27
+            pSrc->pDenoiseParams->HVSDenoise.QP   = 27;
+        }
+    }
+    else if (pSrc->pDenoiseParams->HVSDenoise.Mode == HVSDENOISE_AUTO_SUBJECTIVE)
+    {
+        //HVS Subjective Mode default qp 32
+        pSrc->pDenoiseParams->HVSDenoise.QP       = 32;
+    }
+    else
+    {
+        pSrc->pDenoiseParams->HVSDenoise.QP       = 32;
+        pSrc->pDenoiseParams->HVSDenoise.Strength = pHVSDnParamBuff->strength;
+    }
+
+    VP_DDI_NORMALMESSAGE("HVS Denoise is enabled with qp %d, strength %d, mode %d!", pSrc->pDenoiseParams->HVSDenoise.QP, pSrc->pDenoiseParams->HVSDenoise.Strength, pSrc->pDenoiseParams->HVSDenoise.Mode);
+
+    return VA_STATUS_SUCCESS;
+}
 /////////////////////////////////////////////////////////////////////////////////////////////////
 //! \purpose Set Sharpness (Image Enhancement Filter, IEF) filter params for VPHAL input surface
 //! \params
@@ -2812,7 +2922,77 @@ DdiVp_SetProcFilterHdrTmParams(
 
     return eStatus;
 }
+#if VA_CHECK_VERSION(1, 12, 0)
+/////////////////////////////////////////////////////////////////////////////////////////////////
+//! \purpose Three Three-Dimensional Look Up Table(3DLUT) filter params for VPHAL input surface
+//! \params
+//! [in]  pVaDrvCtx: Driver context
+//! [in]  pVpCtx : VP context
+//! [in]  uSurfIndex : uSurfIndex to the input surface array
+//! [in]  p3DLutParamBuff : Pointer to 3DLUT param buffer data
+//! [out] None
+//! \returns VA_STATUS_SUCCESS if call succeeds
+//////////////////////////////////////////////////////////////////////////////////////////////////
+VAStatus
+DdiVp_SetProcFilter3DLutParams(
+    VADriverContextP                                 pVaDrvCtx,
+    PDDI_VP_CONTEXT                                  pVpCtx,
+    uint32_t                                         uSurfIndex,
+    VAProcFilterParameterBuffer3DLUT*                p3DLutParamBuff)
+{
+    PVPHAL_RENDER_PARAMS pVpHalRenderParams  = nullptr;
+    PVPHAL_SURFACE       pSrc                = nullptr;
+    VAStatus             eStatus             = VA_STATUS_SUCCESS;
 
+    PDDI_MEDIA_SURFACE   pMedia3DLutSurf     = nullptr;
+    PDDI_MEDIA_CONTEXT   pMediaCtx           = nullptr;
+
+    VP_DDI_FUNCTION_ENTER;
+    DDI_CHK_NULL(p3DLutParamBuff, "Null p3DLutParamBuff.", VA_STATUS_ERROR_INVALID_BUFFER);
+    DDI_CHK_NULL(pVaDrvCtx,       "Null pVaDrvCtx.",       VA_STATUS_ERROR_INVALID_BUFFER);
+
+    pMediaCtx   = DdiMedia_GetMediaContext(pVaDrvCtx);
+
+    pVpHalRenderParams = VpGetRenderParams(pVpCtx);
+    DDI_CHK_NULL(pVpHalRenderParams, "Null pVpHalRenderParams.", VA_STATUS_ERROR_INVALID_PARAMETER);
+    pSrc = pVpHalRenderParams->pSrc[uSurfIndex];
+    DDI_CHK_NULL(pSrc, "Null pSrc.", VA_STATUS_ERROR_INVALID_SURFACE);
+
+    pMedia3DLutSurf = DdiMedia_GetSurfaceFromVASurfaceID(pMediaCtx, p3DLutParamBuff->lut_surface);
+    DDI_CHK_NULL(pMedia3DLutSurf, "Null pMedia3DLutSurf.", VA_STATUS_ERROR_INVALID_SURFACE);
+
+    // only primary surface takes effect if 3DLUT filter
+    if (SURF_IN_PRIMARY == pSrc->SurfType)
+    {
+        if (nullptr == pSrc->p3DLutParams)
+        {
+            pSrc->p3DLutParams = (PVPHAL_3DLUT_PARAMS)MOS_AllocAndZeroMemory(sizeof(VPHAL_3DLUT_PARAMS));
+            DDI_CHK_NULL(pSrc->p3DLutParams, "p3DLutParams MOS_AllocAndZeroMemory failed.", VA_STATUS_ERROR_ALLOCATION_FAILED);
+        }
+
+        pSrc->p3DLutParams->LutSize               = (uint32_t)p3DLutParamBuff->lut_size;
+        pSrc->p3DLutParams->BitDepthPerChannel    = (uint16_t)p3DLutParamBuff->bit_depth;
+        pSrc->p3DLutParams->ByteCountPerEntry     = (uint16_t)(p3DLutParamBuff->num_channel * (pSrc->p3DLutParams->BitDepthPerChannel / 8));
+        if (nullptr == pSrc->p3DLutParams->pExt3DLutSurface)
+        {
+            pSrc->p3DLutParams->pExt3DLutSurface      = (PVPHAL_SURFACE)MOS_AllocAndZeroMemory(sizeof(VPHAL_SURFACE));
+            DDI_CHK_NULL(pSrc->p3DLutParams->pExt3DLutSurface, "p3DLutParams MOS_AllocAndZeroMemory failed.", VA_STATUS_ERROR_ALLOCATION_FAILED);
+        }
+
+        if (pSrc->p3DLutParams->pExt3DLutSurface)
+        {
+            PMOS_RESOURCE pOsResource     = nullptr;
+            pOsResource                   = &(pSrc->p3DLutParams->pExt3DLutSurface->OsResource);
+            DDI_CHK_NULL(pOsResource, "Null  pOsResource.", VA_STATUS_ERROR_INVALID_PARAMETER);
+
+            DdiMedia_MediaSurfaceToMosResource(pMedia3DLutSurf, pOsResource);
+            Mos_Solo_SetOsResource(pMedia3DLutSurf->pGmmResourceInfo, pOsResource);
+        }
+    }
+
+    return eStatus;
+}
+#endif
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //! \purpose Create Media Buffer
 //! \params
@@ -3554,7 +3734,7 @@ VAStatus DdiVp_EndPicture (
 
     PDDI_VP_CONTEXT         pVpCtx;
     uint32_t                uiCtxType;
-    VphalState              *pVpHal;
+    VpBase                  *pVpHal;
     MOS_STATUS              eStatus;
 
     VP_DDI_FUNCTION_ENTER;
@@ -4126,21 +4306,26 @@ DdiVp_QueryVideoProcFilterCaps (
 {
 #define QUERY_CAPS_ATTRIBUTE 1 /* query the actual filter caps attribute in vp module */
 
-    uint32_t uCnt;            /* used for loop                               */
-    uint32_t uQueryCapsNum;   /* the filter caps number queried by app layer */
-    uint32_t uExistCapsNum;   /* the actual number of filters in vp module   */
-    uint32_t uQueryFlag = 0;  /* QUERY_CAPS_ATTRIBUTE: search caps attribute */
-    DDI_UNUSED(pVaCtxID);
+    uint32_t uCnt            = 0;   /* used for loop */
+    uint32_t uQueryCapsNum   = 0;   /* the filter caps number queried by app layer */
+    uint32_t uExistCapsNum   = 0;   /* the actual number of filters in vp module */
+    uint32_t uQueryFlag      = 0;   /* QUERY_CAPS_ATTRIBUTE: search caps attribute */
+    PDDI_MEDIA_CONTEXT mediaDrvCtx = nullptr;
 
     VP_DDI_FUNCTION_ENTER;
 
-    DDI_CHK_NULL (filter_caps, "Null filter_caps.", VA_STATUS_ERROR_INVALID_PARAMETER);
     DDI_CHK_NULL (num_filter_caps, "Null num_filter_caps.", VA_STATUS_ERROR_INVALID_PARAMETER);
+    DDI_CHK_NULL (pVaDrvCtx, "Null pVaDrvCtx.", VA_STATUS_ERROR_INVALID_PARAMETER);
+
+    mediaDrvCtx = DdiMedia_GetMediaContext(pVaDrvCtx);
+    DDI_CHK_NULL (mediaDrvCtx, "Null mediaDrvCtx.", VA_STATUS_ERROR_INVALID_PARAMETER);
 
     if (*num_filter_caps != 0)
     {
         /* return filter caps attribute  */
         uQueryFlag = QUERY_CAPS_ATTRIBUTE;
+        /* check filter_caps pointer to fill in the filter_caps */
+        DDI_CHK_NULL (filter_caps, "Null filter_caps.", VA_STATUS_ERROR_INVALID_PARAMETER);
     }
 
     uQueryCapsNum = *num_filter_caps;
@@ -4166,6 +4351,28 @@ DdiVp_QueryVideoProcFilterCaps (
                 baseCap->range.max_value     = NOISEREDUCTION_MAX;
                 baseCap->range.default_value = NOISEREDUCTION_DEFAULT;
                 baseCap->range.step          = NOISEREDUCTION_STEP;
+            }
+            break;
+        
+        /* HVS Noise reduction filter */
+        case VAProcFilterHVSNoiseReduction:
+            if (mediaDrvCtx)
+            {
+                if (MEDIA_IS_SKU(&mediaDrvCtx->SkuTable, FtrHVSDenoise))
+                {
+                    uExistCapsNum = 4;
+                    *num_filter_caps = uExistCapsNum;
+                }
+                else
+                {
+                    uExistCapsNum = 0;
+                    *num_filter_caps = uExistCapsNum;
+                }
+            }
+            else
+            {
+                VP_DDI_ASSERTMESSAGE("mediaDrvCtx is null pointer.\n");
+                return VA_STATUS_ERROR_INVALID_CONTEXT;
             }
             break;
 
@@ -4292,39 +4499,97 @@ DdiVp_QueryVideoProcFilterCaps (
             break;
         case VAProcFilterHighDynamicRangeToneMapping:
         {
-            PDDI_MEDIA_CONTEXT mediaDrvCtx = DdiMedia_GetMediaContext(pVaDrvCtx);
             if (mediaDrvCtx)
             {
-                uExistCapsNum = 1;
-                *num_filter_caps = uExistCapsNum;
-                if (uQueryFlag == QUERY_CAPS_ATTRIBUTE)
+                if (MEDIA_IS_SKU(&mediaDrvCtx->SkuTable, FtrHDR))
                 {
-                    VAProcFilterCapHighDynamicRange *HdrTmCap = (VAProcFilterCapHighDynamicRange *)filter_caps;
-
-                    if (uQueryCapsNum < uExistCapsNum)
+                    uExistCapsNum = 1;
+                    *num_filter_caps = uExistCapsNum;
+                    if (uQueryFlag == QUERY_CAPS_ATTRIBUTE)
                     {
-                        return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
-                    }
+                        VAProcFilterCapHighDynamicRange *HdrTmCap = (VAProcFilterCapHighDynamicRange *)filter_caps;
 
-                    if (HdrTmCap)
-                    {
-                        HdrTmCap->metadata_type = VAProcHighDynamicRangeMetadataHDR10;
-                        HdrTmCap->caps_flag = VA_TONE_MAPPING_HDR_TO_HDR | VA_TONE_MAPPING_HDR_TO_SDR | VA_TONE_MAPPING_HDR_TO_EDR;
+                        if (uQueryCapsNum < uExistCapsNum)
+                        {
+                            return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+                        }
+
+                        if (HdrTmCap)
+                        {
+                            HdrTmCap->metadata_type = VAProcHighDynamicRangeMetadataHDR10;
+                            HdrTmCap->caps_flag = VA_TONE_MAPPING_HDR_TO_HDR | VA_TONE_MAPPING_HDR_TO_SDR | VA_TONE_MAPPING_HDR_TO_EDR;
+                        }
                     }
                 }
                 else
                 {
-                    VP_DDI_NORMALMESSAGE("VAProcFilterHighDynamicRangeToneMapping uQueryFlag != QUERY_CAPS_ATTRIBUTE.\n");
-                    return VA_STATUS_ERROR_INVALID_VALUE;
+                    uExistCapsNum = 0;
+                    *num_filter_caps = uExistCapsNum;
                 }
             }
             else
             {
-                VP_DDI_NORMALMESSAGE("Other platforms except ICL can not support VAProcFilterHighDynamicRangeToneMapping.\n");
-                return VA_STATUS_ERROR_INVALID_VALUE;
+                VP_DDI_ASSERTMESSAGE("mediaDrvCtx is null pointer.\n");
+                return VA_STATUS_ERROR_INVALID_CONTEXT;
             }
             break;
         }
+#if VA_CHECK_VERSION(1, 12, 0)
+        case VAProcFilter3DLUT:
+            uExistCapsNum = 0;
+            *num_filter_caps = uExistCapsNum;
+            /* 3DLUT is supported in VEBOX on Gen11+*/
+            if (!MEDIA_IS_SKU(&mediaDrvCtx->SkuTable, FtrDisableVEBoxFeatures))
+            {
+                /* 3DLUT exposes 3 kinds of caps on Gen11+*/
+                if (mediaDrvCtx->platform.eRenderCoreFamily >= IGFX_GEN12_CORE)
+                {
+                    uExistCapsNum = 3;
+                    *num_filter_caps = uExistCapsNum;
+                    /* set the actual filter caps attribute in vp module */
+                    if (uQueryFlag == QUERY_CAPS_ATTRIBUTE)
+                    {
+                        if (uQueryCapsNum < uExistCapsNum)
+                        {
+                            return VA_STATUS_ERROR_MAX_NUM_EXCEEDED;
+                        }
+                        uint32_t channel_mapping = VA_3DLUT_CHANNEL_RGB_RGB |
+                                                   VA_3DLUT_CHANNEL_YUV_RGB |
+                                                   VA_3DLUT_CHANNEL_VUY_RGB;
+
+                        VAProcFilterCap3DLUT* lut3DCap = nullptr;
+                        /* 17^3 */
+                        lut3DCap                      = (VAProcFilterCap3DLUT *)filter_caps + 0;
+                        lut3DCap->lut_size            = 17;
+                        lut3DCap->lut_stride[0]       = 17;
+                        lut3DCap->lut_stride[1]       = 17;
+                        lut3DCap->lut_stride[2]       = 32;
+                        lut3DCap->bit_depth           = 16;
+                        lut3DCap->num_channel         = 4;
+                        lut3DCap->channel_mapping     = channel_mapping;
+                        /* 33^3 */
+                        lut3DCap                      = (VAProcFilterCap3DLUT *)filter_caps + 1;
+                        lut3DCap->lut_size            = 33;
+                        lut3DCap->lut_stride[0]       = 33;
+                        lut3DCap->lut_stride[1]       = 33;
+                        lut3DCap->lut_stride[2]       = 64;
+                        lut3DCap->bit_depth           = 16;
+                        lut3DCap->num_channel         = 4;
+                        lut3DCap->channel_mapping     = channel_mapping;
+                        /* 65^3 */
+                        lut3DCap                      = (VAProcFilterCap3DLUT *)filter_caps + 2;
+                        lut3DCap->lut_size            = 65;
+                        lut3DCap->lut_stride[0]       = 65;
+                        lut3DCap->lut_stride[1]       = 65;
+                        lut3DCap->lut_stride[2]       = 128;
+                        lut3DCap->bit_depth           = 16;
+                        lut3DCap->num_channel         = 4;
+                        lut3DCap->channel_mapping     = channel_mapping;
+                    }
+                }
+            }
+            break;
+#endif
         case VAProcFilterCount:
         case VAProcFilterNone:
             return VA_STATUS_ERROR_INVALID_VALUE;

@@ -69,7 +69,7 @@ MOS_STATUS MhwMiInterfaceG12::AddPipeControl(
     }
 
     mhw_mi_g12_X::PIPE_CONTROL_CMD     cmd;
-    cmd.DW1.PipeControlFlushEnable     = true;
+    cmd.DW1.PipeControlFlushEnable     = params->bKernelFenceEnabled ? false : true;
     cmd.DW1.CommandStreamerStallEnable = !params->bDisableCSStall;
     cmd.DW4_5.Value[0]                 = params->dwDataDW1;
     cmd.DW4_5.Value[1]                 = params->dwDataDW2;
@@ -171,7 +171,8 @@ MOS_STATUS MhwMiInterfaceG12::AddPipeControl(
     if (cmd.DW1.CommandStreamerStallEnable &&
         (cmd.DW1.DcFlushEnable == 0 && cmd.DW1.NotifyEnable == 0 && cmd.DW1.PostSyncOperation == 0 &&
             cmd.DW1.DepthStallEnable == 0 && cmd.DW1.StallAtPixelScoreboard == 0 && cmd.DW1.DepthCacheFlushEnable == 0 &&
-            cmd.DW1.RenderTargetCacheFlushEnable == 0))
+            cmd.DW1.RenderTargetCacheFlushEnable == 0) &&
+            !params->bKernelFenceEnabled)
     {
         cmd.DW1.CommandStreamerStallEnable = 0;
     }
@@ -204,7 +205,7 @@ MOS_STATUS MhwMiInterfaceG12::AddMiBatchBufferStartCmd(
 
     MHW_MI_CHK_NULL(cmdBuffer);
     MHW_MI_CHK_NULL(batchBuffer);
-
+    MHW_MI_CHK_NULL(m_osInterface);
     bool vcsEngineUsed =
         MOS_VCS_ENGINE_USED(m_osInterface->pfnGetGpuContext(m_osInterface));
 
@@ -310,16 +311,30 @@ MOS_STATUS MhwMiInterfaceG12::AddMiStoreRegisterMemCmd(
     MHW_MI_CHK_NULL(cmdBuffer);
     MHW_MI_CHK_NULL(cmdBuffer->pCmdPtr);
     MHW_MI_CHK_NULL(params);
+    MHW_MI_CHK_NULL(m_osInterface);
 
-    mhw_mi_g12_X::MI_STORE_REGISTER_MEM_CMD *cmd =
-        (mhw_mi_g12_X::MI_STORE_REGISTER_MEM_CMD*)cmdBuffer->pCmdPtr;
+    mhw_mi_g12_X::MI_STORE_REGISTER_MEM_CMD cmd{};
+    MHW_RESOURCE_PARAMS resourceParams{};
+    resourceParams.presResource     = params->presStoreBuffer;
+    resourceParams.dwOffset         = params->dwOffset;
+    resourceParams.pdwCmd           = cmd.DW2_3.Value;
+    resourceParams.dwLocationInCmd  = 2;
+    resourceParams.dwLsbNum         = MHW_COMMON_MI_GENERAL_SHIFT;
+    resourceParams.HwCommandType    = MOS_MI_STORE_REGISTER_MEM;
+    resourceParams.bIsWritable      = true;
 
-    MHW_MI_CHK_STATUS(MhwMiInterfaceGeneric<mhw_mi_g12_X>::AddMiStoreRegisterMemCmd(cmdBuffer, params));
+    MHW_MI_CHK_STATUS(AddResourceToCmd(
+        m_osInterface,
+        cmdBuffer,
+        &resourceParams));
+
+    cmd.DW0.UseGlobalGtt = IsGlobalGttInUse();
+    cmd.DW1.RegisterAddress = params->dwRegister >> 2;
 
     if (IsRelativeMMIO(params->dwRegister))
     {
-        cmd->DW0.AddCsMmioStartOffset = 1;
-        cmd->DW1.RegisterAddress = params->dwRegister >> 2;
+        cmd.DW0.AddCsMmioStartOffset = 1;
+        cmd.DW1.RegisterAddress = params->dwRegister >> 2;
     }
 
     if (params->dwOption == CCS_HW_FRONT_END_MMIO_REMAP)
@@ -333,7 +348,9 @@ MOS_STATUS MhwMiInterfaceG12::AddMiStoreRegisterMemCmd(
         }
     }
 
-    cmd->DW0.MmioRemapEnable = IsRemappingMMIO(params->dwRegister);
+    cmd.DW0.MmioRemapEnable = IsRemappingMMIO(params->dwRegister);
+
+    MHW_MI_CHK_STATUS(Mos_AddCommand(cmdBuffer, &cmd, cmd.byteSize));
 
     return MOS_STATUS_SUCCESS;
 }
@@ -516,7 +533,7 @@ MOS_STATUS MhwMiInterfaceG12::SetWatchdogTimerThreshold(uint32_t frameWidth, uin
     MEDIA_WA_TABLE *waTable = nullptr;
 
     MHW_FUNCTION_ENTER;
-
+    MHW_MI_CHK_NULL(m_osInterface);
     if (m_osInterface->bMediaReset == false ||
         m_osInterface->umdMediaResetEnable == false)
     {
@@ -627,7 +644,7 @@ MOS_STATUS MhwMiInterfaceG12::AddWatchdogTimerStartCmd(
     MOS_GPU_CONTEXT gpuContext;
 
     MHW_FUNCTION_ENTER;
-
+    MHW_MI_CHK_NULL(m_osInterface);
     if (m_osInterface->bMediaReset == false ||
         m_osInterface->umdMediaResetEnable == false)
     {
@@ -672,7 +689,7 @@ MOS_STATUS MhwMiInterfaceG12::AddWatchdogTimerStopCmd(
     MOS_GPU_CONTEXT gpuContext;
 
     MHW_FUNCTION_ENTER;
-
+    MHW_MI_CHK_NULL(m_osInterface);
     if (m_osInterface->bMediaReset == false ||
         m_osInterface->umdMediaResetEnable == false)
     {
@@ -730,7 +747,7 @@ MOS_STATUS MhwMiInterfaceG12::SkipMiBatchBufferEndBb(
     MHW_FUNCTION_ENTER;
 
     MHW_MI_CHK_STATUS(MhwMiInterfaceGeneric<mhw_mi_g12_X>::SkipMiBatchBufferEndBb(batchBuffer));
-
+    MHW_MI_CHK_NULL(m_osInterface);
     auto waTable = m_osInterface->pfnGetWaTable(m_osInterface);
     MHW_MI_CHK_NULL(waTable);
 

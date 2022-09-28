@@ -1,5 +1,5 @@
 /*
-* Copyright (c) 2017-2020, Intel Corporation
+* Copyright (c) 2017-2021, Intel Corporation
 *
 * Permission is hereby granted, free of charge, to any person obtaining a
 * copy of this software and associated documentation files (the "Software"),
@@ -33,6 +33,7 @@
 #include "renderhal_platform_interface.h"
 #include "cm_execution_adv.h"
 #include "cm_extension_creator.h"
+#include "mos_interface.h"
 
 #define INDEX_ALIGN(index, elemperIndex, base) ((index * elemperIndex)/base + ( (index *elemperIndex % base))? 1:0)
 
@@ -198,10 +199,16 @@ MOS_STATUS HalCm_AllocateTsResource(
         osInterface->pfnAllocateResource(osInterface,
                                          &allocParams,
                                          &state->renderTimeStampResource.osResource));
-    CM_CHK_MOSSTATUS_GOTOFINISH(
-        osInterface->pfnRegisterResource(osInterface,
-                                         &state->renderTimeStampResource.osResource,
-                                         true, true));
+
+    // RegisterResource will be called in AddResourceToHWCmd. It is not allowed to be called by hal explicitly for Async mode
+    if (MosInterface::IsAsyncDevice(osInterface->osStreamState) == false)
+    {
+        CM_CHK_MOSSTATUS_GOTOFINISH(
+            osInterface->pfnRegisterResource(osInterface,
+                &state->renderTimeStampResource.osResource,
+                true,
+                true));
+    }
 
     osInterface->pfnSkipResourceSync(&state->renderTimeStampResource.osResource);
 
@@ -2688,7 +2695,8 @@ MOS_STATUS HalCm_GetSamplerOffset(
     PMHW_SAMPLER_STATE_PARAM samplerParam,
     uint32_t                *pdwSamplerOffset)
 {
-    unsigned int tmpSamplerOffset = renderHal->pStateHeap->pCurMediaState->pDynamicState->Sampler3D.dwOffset +
+    PRENDERHAL_MEDIA_STATE_LEGACY pCurMediaStateLegacy = (PRENDERHAL_MEDIA_STATE_LEGACY)renderHal->pStateHeap->pCurMediaState;
+    unsigned int tmpSamplerOffset = pCurMediaStateLegacy->pDynamicState->Sampler3D.dwOffset +
                                   state->taskParam->samplerOffsetsByKernel[mediaID] +
                                   samplerOffset;
 
@@ -2699,7 +2707,7 @@ MOS_STATUS HalCm_GetSamplerOffset(
 
     if (samplerParam->SamplerType == MHW_SAMPLER_TYPE_3D)
     {
-        samplerParam->Unorm.IndirectStateOffset = MOS_ALIGN_CEIL( renderHal->pStateHeap->pCurMediaState->pDynamicState->Sampler3D.dwOffset +
+        samplerParam->Unorm.IndirectStateOffset = MOS_ALIGN_CEIL( pCurMediaStateLegacy->pDynamicState->Sampler3D.dwOffset +
                                                                   state->taskParam->samplerIndirectOffsetsByKernel[mediaID] +
                                                                   samplerBTI * renderHal->pHwSizes->dwSizeSamplerIndirectState,
                                                                   1 << MHW_SAMPLER_INDIRECT_SHIFT);
@@ -2738,18 +2746,19 @@ MOS_STATUS HalCm_SetupInterfaceDescriptor(
     PRENDERHAL_STATE_HEAP    stateHeap;
     PRENDERHAL_DYNAMIC_STATE dynamicState;
     unsigned long            mediaStateOffset;
-
+    
+    PRENDERHAL_MEDIA_STATE_LEGACY mediaStateLegacy = (PRENDERHAL_MEDIA_STATE_LEGACY)mediaState;
     //-----------------------------------------
     MHW_RENDERHAL_CHK_NULL(renderHal);
     MHW_RENDERHAL_CHK_NULL(renderHal->pMhwStateHeap);
-    MHW_RENDERHAL_CHK_NULL(mediaState);
-    MHW_RENDERHAL_CHK_NULL(mediaState->pDynamicState);
+    MHW_RENDERHAL_CHK_NULL(mediaStateLegacy);
+    MHW_RENDERHAL_CHK_NULL(mediaStateLegacy->pDynamicState);
     MHW_RENDERHAL_CHK_NULL(interfaceDescriptorParams);
     //-----------------------------------------
 
     // Get states, params
     stateHeap = renderHal->pStateHeap;
-    dynamicState = mediaState->pDynamicState;
+    dynamicState = mediaStateLegacy->pDynamicState;
     mediaStateOffset = dynamicState->memoryBlock.GetOffset();
 
     params.dwMediaIdOffset = mediaStateOffset + dynamicState->MediaID.dwOffset;
@@ -2813,16 +2822,16 @@ int32_t HalCm_AllocateMediaID(
     int32_t                    bindingTableID,
     int32_t                    curbeOffset)
 {
-    PRENDERHAL_INTERFACE    renderHal = state->renderHal;
-    PRENDERHAL_MEDIA_STATE  curMediaState;
-    int32_t                 curbeSize, iCurbeCurrent;
-    int32_t                 interfaceDescriptor;
+    PRENDERHAL_INTERFACE            renderHal = state->renderHal;
+    PRENDERHAL_MEDIA_STATE_LEGACY   curMediaState;
+    int32_t                         curbeSize, iCurbeCurrent;
+    int32_t                         interfaceDescriptor;
     RENDERHAL_INTERFACE_DESCRIPTOR_PARAMS interfaceDescriptorParams;
 
     interfaceDescriptor = -1;
 
     // Obtain pointer and validate current media state
-    curMediaState = renderHal->pStateHeap->pCurMediaState;
+    curMediaState = (PRENDERHAL_MEDIA_STATE_LEGACY)renderHal->pStateHeap->pCurMediaState;
 
     if (state->dshEnabled)
     {
@@ -3464,7 +3473,7 @@ MOS_STATUS HalCm_SetupSamplerState(
     }
     CM_CHK_MOSSTATUS_GOTOFINISH(renderHal->pMhwStateHeap->AddSamplerStateData(
         samplerOffset, 
-        &(renderHal->pStateHeap->pCurMediaState->pDynamicState->memoryBlock), 
+        &(((PRENDERHAL_MEDIA_STATE_LEGACY)renderHal->pStateHeap->pCurMediaState)->pDynamicState->memoryBlock), 
         samplerParam));
 
     state->samplerIndexTable[index] = (unsigned char)samplerIndex;
@@ -3554,7 +3563,7 @@ MOS_STATUS HalCm_SetupSamplerStateWithBTIndex(
 
     CM_CHK_MOSSTATUS_GOTOFINISH(renderHal->pMhwStateHeap->AddSamplerStateData(
         samplerOffset,
-        &(renderHal->pStateHeap->pCurMediaState->pDynamicState->memoryBlock),
+        &(((PRENDERHAL_MEDIA_STATE_LEGACY)renderHal->pStateHeap->pCurMediaState)->pDynamicState->memoryBlock),
         samplerParam));
 
 finish:
@@ -3670,8 +3679,8 @@ MOS_STATUS HalCm_SetupBufferSurfaceState(
         //Cache configurations
         state->cmHalInterface->HwSetSurfaceMemoryObjectControl(memObjCtl, &surfaceParam);
 
-        // Set the bRenderTarget by default
-        surfaceParam.bRenderTarget = true;
+        // Set the isOutput by default
+        surfaceParam.isOutput = true;
 
         // Setup Buffer surface
         CM_CHK_MOSSTATUS_GOTOFINISH(renderHal->pfnSetupBufferSurfaceState(
@@ -3857,7 +3866,7 @@ MOS_STATUS HalCm_Setup3DSurfaceState(
         MOS_ZeroMemory(&surfaceParam, sizeof(surfaceParam));
         surfaceParam.Type       = renderHal->SurfaceTypeDefault;
         surfaceParam.Boundary   = RENDERHAL_SS_BOUNDARY_ORIGINAL;
-        surfaceParam.bRenderTarget = true;
+        surfaceParam.isOutput = true;
 
         //Cache configurations
         state->cmHalInterface->HwSetSurfaceMemoryObjectControl(memObjCtl, &surfaceParam);
@@ -4179,7 +4188,7 @@ MOS_STATUS HalCm_Setup2DSurfaceStateBasic(
         surfaceParam.bWidthInDword_Y = true;
     }
 
-    surfaceParam.bRenderTarget = isRenderTarget(state, index);
+    surfaceParam.isOutput = isRenderTarget(state, index);
     surfStateParam = &(state->umdSurf2DTable[index].surfaceStateParam[argParam->aliasIndex / state->surfaceArraySize]);
     if (surfStateParam->width)
     {
@@ -4447,7 +4456,7 @@ MOS_STATUS HalCm_Setup2DSurfaceUPStateBasic(
             surfaceParam.bWidthInDword_Y = true;
         }
 
-        surfaceParam.bRenderTarget = true;
+        surfaceParam.isOutput = true;
 
         //Cache configurations
         state->cmHalInterface->HwSetSurfaceMemoryObjectControl(memObjCtl, &surfaceParam);
@@ -4647,7 +4656,7 @@ MOS_STATUS HalCm_SetupSpecificVmeSurfaceState(
     // Setup 2D surface
     MOS_ZeroMemory(&surfaceParam, sizeof(surfaceParam));
     surfaceParam.Type              = renderHal->SurfaceTypeAdvanced;
-    surfaceParam.bRenderTarget     = true;
+    surfaceParam.isOutput     = true;
     surfaceParam.bWidthInDword_Y   = false;
     surfaceParam.bWidthInDword_UV  = false;
     surfaceParam.Boundary          = RENDERHAL_SS_BOUNDARY_ORIGINAL;
@@ -4963,7 +4972,7 @@ MOS_STATUS HalCm_SetupSampler8x8SurfaceState(
         // Setup surface
         MOS_ZeroMemory( &surfaceParam, sizeof( surfaceParam ) );
         surfaceParam.Type = renderHal->SurfaceTypeAdvanced;
-        surfaceParam.bRenderTarget = true;
+        surfaceParam.isOutput = true;
         surfaceParam.bWidthInDword_Y = false;
         surfaceParam.bWidthInDword_UV = false;
         surfaceParam.Boundary = RENDERHAL_SS_BOUNDARY_ORIGINAL;
@@ -5116,8 +5125,8 @@ MOS_STATUS HalCm_SetupStateBufferSurfaceState(
 
     MOS_ZeroMemory( &surfaceParam, sizeof( surfaceParam ) );
 
-    // Set the bRenderTarget by default
-    surfaceParam.bRenderTarget = true;
+    // Set the isOutput by default
+    surfaceParam.isOutput = true;
 
     //Cache configurations default
     state->cmHalInterface->HwSetSurfaceMemoryObjectControl( memObjCtl, &surfaceParam );
@@ -7523,6 +7532,7 @@ MOS_STATUS HalCm_SetupStatesForKernelInitial(
 
     bool                            vmeUsed = false;
     CM_PLATFORM_INFO                platformInfo;
+    PRENDERHAL_MEDIA_STATE_LEGACY   mediaStateLegacy = (PRENDERHAL_MEDIA_STATE_LEGACY)mediaState;
 
     localIdIndex = kernelParam->localIdIndex;
 
@@ -7571,11 +7581,11 @@ MOS_STATUS HalCm_SetupStatesForKernelInitial(
         // Update Curbe offset after curbe load command
         if (state->dshEnabled)
         {
-            mediaState->pDynamicState->Curbe.iCurrent += MOS_ALIGN_CEIL(kernelParam->totalCurbeSize, state->renderHal->dwCurbeBlockAlign);
+            mediaStateLegacy->pDynamicState->Curbe.iCurrent += MOS_ALIGN_CEIL(kernelParam->totalCurbeSize, state->renderHal->dwCurbeBlockAlign);
         }
         else
         {
-            mediaState->iCurbeOffset += MOS_ALIGN_CEIL(kernelParam->totalCurbeSize, state->renderHal->dwCurbeBlockAlign);
+            mediaStateLegacy->iCurbeOffset += MOS_ALIGN_CEIL(kernelParam->totalCurbeSize, state->renderHal->dwCurbeBlockAlign);
         }
     }
 
@@ -7794,7 +7804,8 @@ MOS_STATUS HalCm_SetupStatesForKernelInitial(
             // tell pfnLoadCurbeData the current curbe offset
             if (state->dshEnabled)
             {
-                PRENDERHAL_DYNAMIC_STATE dynamicState = stateHeap->pCurMediaState->pDynamicState;
+                PRENDERHAL_MEDIA_STATE_LEGACY pCurMediaStateLegacy = (PRENDERHAL_MEDIA_STATE_LEGACY)stateHeap->pCurMediaState;
+                PRENDERHAL_DYNAMIC_STATE dynamicState = pCurMediaStateLegacy->pDynamicState;
                 dynamicState->Curbe.iCurrent -= MOS_ALIGN_CEIL(kernelParam->totalCurbeSize, state->renderHal->dwCurbeBlockAlign);
                 kernelParam->curbeOffset = dynamicState->Curbe.iCurrent;
             }
@@ -7816,7 +7827,8 @@ MOS_STATUS HalCm_SetupStatesForKernelInitial(
             // tell pfnLoadCurbeData the current curbe offset
             if (state->dshEnabled)
             {
-                PRENDERHAL_DYNAMIC_STATE dynamicState = stateHeap->pCurMediaState->pDynamicState;
+                PRENDERHAL_MEDIA_STATE_LEGACY pCurMediaStateLegacy = (PRENDERHAL_MEDIA_STATE_LEGACY)stateHeap->pCurMediaState;
+                PRENDERHAL_DYNAMIC_STATE dynamicState = pCurMediaStateLegacy->pDynamicState;
                 dynamicState->Curbe.iCurrent -= MOS_ALIGN_CEIL(kernelParam->totalCurbeSize, state->renderHal->dwCurbeBlockAlign);
                 kernelParam->curbeOffset = dynamicState->Curbe.iCurrent;
             }
@@ -7896,14 +7908,14 @@ MOS_STATUS HalCm_SetConditionalEndInfo(
 MOS_STATUS HalCm_Allocate(
     PCM_HAL_STATE state)                                                       // [in] Pointer to CM State
 {
-    MOS_STATUS              eStatus;
-    PCM_HAL_DEVICE_PARAM    deviceParam;
-    PRENDERHAL_INTERFACE     renderHal;
+    MOS_STATUS                     eStatus;
+    PCM_HAL_DEVICE_PARAM           deviceParam;
+    PRENDERHAL_INTERFACE           renderHal;
     PRENDERHAL_STATE_HEAP_SETTINGS stateHeapSettings;
-    uint32_t                i;
-    MOS_NULL_RENDERING_FLAGS nullHWAccelerationEnable;
-    RENDERHAL_SETTINGS       renderHalSettings;
-    uint32_t                maxTasks;
+    uint32_t                       i;
+    MOS_NULL_RENDERING_FLAGS       nullHWAccelerationEnable;
+    RENDERHAL_SETTINGS_LEGACY      renderHalSettings;
+    uint32_t                       maxTasks;
 
     PMHW_BATCH_BUFFER        batchBuffer = nullptr;
 
@@ -10131,7 +10143,7 @@ MOS_STATUS HalCm_GetGlobalTime(LARGE_INTEGER *globalTime)
         return MOS_STATUS_NULL_POINTER;
     }
 
-    if (MOS_QueryPerformanceCounter((uint64_t*)&(globalTime->QuadPart)) == false)
+    if (MosUtilities::MosQueryPerformanceCounter((uint64_t *)&(globalTime->QuadPart)) == false)
     {
         return MOS_STATUS_UNKNOWN;
     }
@@ -10152,7 +10164,7 @@ MOS_STATUS HalCm_ConvertToQPCTime(uint64_t nanoseconds, LARGE_INTEGER *qpcTime)
         return MOS_STATUS_NULL_POINTER;
     }
 
-    if (MOS_QueryPerformanceFrequency((uint64_t*)&perfFreq.QuadPart) == false)
+    if (MosUtilities::MosQueryPerformanceFrequency((uint64_t*)&perfFreq.QuadPart) == false)
     {
         return MOS_STATUS_UNKNOWN;
     }
@@ -10205,9 +10217,9 @@ MOS_STATUS HalCm_InitPerfTagIndexMap(PCM_HAL_STATE cmState)
     {
         cmState->currentPerfTagIndex[i] = 1;
 #if MOS_MESSAGES_ENABLED
-        cmState->perfTagIndexMap[i] = MOS_NewUtil<map<string, int> >(__FUNCTION__, __FILE__, __LINE__);
+        cmState->perfTagIndexMap[i] = MosUtilities::MosNewUtil<map<string, int> >(__FUNCTION__, __FILE__, __LINE__);
 #else
-        cmState->perfTagIndexMap[i] = MOS_NewUtil<map<string, int> >();
+        cmState->perfTagIndexMap[i] = MosUtilities::MosNewUtil<map<string, int> >();
 #endif
 
         CM_CHK_NULL_GOTOFINISH_MOSERROR(cmState->perfTagIndexMap[i]);
@@ -10494,8 +10506,8 @@ MOS_STATUS HalCm_Create(
         &createOption));
 
     // Allocate/Initialize CM Rendering Interface
-    state->renderHal = (PRENDERHAL_INTERFACE)
-                                MOS_AllocAndZeroMemory(sizeof(RENDERHAL_INTERFACE));
+    state->renderHal = (PRENDERHAL_INTERFACE_LEGACY)
+                                MOS_AllocAndZeroMemory(sizeof(RENDERHAL_INTERFACE_LEGACY));
     CM_CHK_NULL_GOTOFINISH_MOSERROR(state->renderHal);
 
     state->dshEnabled                   = param->dynamicStateHeap;
@@ -10507,7 +10519,7 @@ MOS_STATUS HalCm_Create(
     }
     else
     {
-        CM_CHK_MOSSTATUS_GOTOFINISH(RenderHal_InitInterface(state->renderHal, &state->cpInterface, state->osInterface));
+        CM_CHK_MOSSTATUS_GOTOFINISH(RenderHal_InitInterface_Legacy(state->renderHal, &state->cpInterface, state->osInterface));
     }
 
     // Allocate/Initialize VEBOX Interface
@@ -10591,9 +10603,9 @@ MOS_STATUS HalCm_Create(
 
     // init mapping for the state buffer
 #if MOS_MESSAGES_ENABLED
-    state->state_buffer_list_ptr = MOS_NewUtil<std::map< void *, CM_HAL_STATE_BUFFER_ENTRY> >(__FUNCTION__, __FILE__, __LINE__);
+    state->state_buffer_list_ptr = MosUtilities::MosNewUtil<std::map< void *, CM_HAL_STATE_BUFFER_ENTRY> >(__FUNCTION__, __FILE__, __LINE__);
 #else
-    state->state_buffer_list_ptr = MOS_NewUtil<std::map< void *, CM_HAL_STATE_BUFFER_ENTRY> >();
+    state->state_buffer_list_ptr = MosUtilities::MosNewUtil<std::map< void *, CM_HAL_STATE_BUFFER_ENTRY> >();
 #endif
 
     CM_CHK_NULL_GOTOFINISH_MOSERROR( state->state_buffer_list_ptr );
@@ -10759,7 +10771,7 @@ MOS_STATUS HalCm_Create(
         }
 
         FILE *fp1 = nullptr;
-        MOS_SecureFileOpen(&fp1, "refactor.key", "r");
+        MosUtilities::MosSecureFileOpen(&fp1, "refactor.key", "r");
         if (fp1 != nullptr)
         {
             state->refactor = true;
@@ -10768,7 +10780,7 @@ MOS_STATUS HalCm_Create(
         }
 
         FILE *fp2 = nullptr;
-        MOS_SecureFileOpen(&fp2, "origin.key", "r");
+        MosUtilities::MosSecureFileOpen(&fp2, "origin.key", "r");
         if (fp2 != nullptr)
         {
             state->refactor = false;
@@ -10871,7 +10883,7 @@ void HalCm_Destroy(
 
         if (state->hLibModule)
         {
-            MOS_FreeLibrary(state->hLibModule);
+            MosUtilities::MosFreeLibrary(state->hLibModule);
             state->hLibModule = nullptr;
         }
 
@@ -11004,7 +11016,7 @@ MOS_STATUS HalCm_GetSurfaceDetails(
     surfaceInfos  = taskParam->surfEntryInfoArrays.surfEntryInfosArray[curKernelIndex].surfEntryInfos;
     pgSurfaceInfos = taskParam->surfEntryInfoArrays.surfEntryInfosArray[curKernelIndex].globalSurfInfos;
 
-    tempOsFormat   = cmState->osInterface->pfnFmt_MosToOs(surface.Format);
+    tempOsFormat = (MOS_OS_FORMAT)MosInterface::MosFmtToOsFmt(surface.Format);
 
     switch (argKind)
     {
@@ -11341,7 +11353,7 @@ MOS_STATUS HalCm_Setup2DSurfaceStateWithBTIndex(
         surfaceParam.bWidthInDword_Y = true;
     }
 
-    surfaceParam.bRenderTarget = isRenderTarget(state, surfIndex);
+    surfaceParam.isOutput = isRenderTarget(state, surfIndex);
 
     //Cache configurations
     state->cmHalInterface->HwSetSurfaceMemoryObjectControl(memObjCtl, &surfaceParam);
@@ -11400,7 +11412,7 @@ MOS_STATUS HalCm_SetupBufferSurfaceStateWithBTIndex(
     uint32_t                           btIndex,
     bool                               pixelPitch)
 {
-    PRENDERHAL_INTERFACE            renderHal = state->renderHal;
+    PRENDERHAL_INTERFACE            renderHal = state ? state->renderHal : nullptr;
     MOS_STATUS                      eStatus;
     RENDERHAL_SURFACE               surface;
     RENDERHAL_SURFACE_STATE_PARAMS  surfaceParam;
@@ -11411,6 +11423,9 @@ MOS_STATUS HalCm_SetupBufferSurfaceStateWithBTIndex(
     UNUSED(pixelPitch);
 
     eStatus              = MOS_STATUS_UNKNOWN;
+
+    CM_CHK_NULL_RETURN_MOSERROR(state);
+    CM_CHK_NULL_RETURN_MOSERROR(renderHal);
 
     if (surfIndex == CM_NULL_SURFACE)
     {
@@ -11444,8 +11459,11 @@ MOS_STATUS HalCm_SetupBufferSurfaceStateWithBTIndex(
     // set up buffer surface
     MOS_ZeroMemory(&surfaceParam, sizeof(surfaceParam));
 
-    // Set bRenderTarget by default
-    surfaceParam.bRenderTarget = true;
+    // Set isOutput by default
+    surfaceParam.isOutput = true;
+
+    //Cache configurations default
+    state->cmHalInterface->HwSetSurfaceMemoryObjectControl(memObjCtl, &surfaceParam);
 
     // Setup Buffer surface
     CM_CHK_MOSSTATUS_GOTOFINISH(renderHal->pfnSetupBufferSurfaceState(
@@ -11558,7 +11576,7 @@ MOS_STATUS HalCm_Setup2DSurfaceUPStateWithBTIndex(
         surfaceParam.bWidthInDword_Y = true;
     }
 
-    surfaceParam.bRenderTarget = true;
+    surfaceParam.isOutput = true;
 
     //Cache configurations
     state->cmHalInterface->HwSetSurfaceMemoryObjectControl(memObjCtl, &surfaceParam);
@@ -11654,7 +11672,7 @@ MOS_STATUS HalCm_SetupSampler8x8SurfaceStateWithBTIndex(
     // Setup surface
     MOS_ZeroMemory( &surfaceParam, sizeof( surfaceParam ) );
     surfaceParam.Type = renderHal->SurfaceTypeAdvanced;
-    surfaceParam.bRenderTarget = true;
+    surfaceParam.isOutput = true;
     surfaceParam.bWidthInDword_Y = false;
     surfaceParam.bWidthInDword_UV = false;
     surfaceParam.Boundary = RENDERHAL_SS_BOUNDARY_ORIGINAL;
@@ -11774,8 +11792,8 @@ MOS_STATUS HalCm_Setup3DSurfaceStateWithBTIndex(
     //Cache configurations
     state->cmHalInterface->HwSetSurfaceMemoryObjectControl(memObjCtl, &surfaceParam);
 
-    //Set bRenderTarget by default
-    surfaceParam.bRenderTarget = true;
+    //Set isOutput by default
+    surfaceParam.isOutput = true;
 
     CM_CHK_MOSSTATUS_GOTOFINISH(renderHal->pfnSetupSurfaceState(
         renderHal,
@@ -11871,9 +11889,9 @@ MOS_STATUS HalCm_SendMediaWalkerState(
     PCM_HAL_KERNEL_PARAM        kernelParam,
     PMOS_COMMAND_BUFFER         cmdBuffer)
 {
-    PRENDERHAL_INTERFACE      renderHal;
-    MHW_WALKER_PARAMS         mediaWalkerParams;
-    MOS_STATUS                eStatus;
+    PRENDERHAL_INTERFACE_LEGACY     renderHal;
+    MHW_WALKER_PARAMS               mediaWalkerParams;
+    MOS_STATUS                      eStatus;
 
     eStatus         = MOS_STATUS_SUCCESS;
     renderHal = state->renderHal;
