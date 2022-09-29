@@ -608,8 +608,9 @@ MOS_STATUS MosInterface::GetAdapterBDF(PMOS_CONTEXT mosCtx, ADAPTER_BDF *adapter
     MOS_OS_FUNCTION_ENTER;
 
 #if defined(USE_MAGMA)
-    fprintf(stderr, "%s:%d not implemented on Fuchsia", __FILE__, __LINE__);
-    return MOS_STATUS_UNIMPLEMENTED;
+    //TODO(fxbug.dev/13254)
+    adapterBDF->Data = 0;
+    return MOS_STATUS_SUCCESS;
 #else
     drmDevicePtr device;
     
