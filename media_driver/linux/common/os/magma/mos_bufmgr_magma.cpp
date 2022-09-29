@@ -345,8 +345,9 @@ static int bufmgr_bo_map(struct mos_linux_bo *mos_linux_bo, int write_enable)
         vmo_handle = handle;
     }
 
+    // mos_bufmgr always maps RW on the CPU
     zx_vaddr_t zx_vaddr;
-    zx_status_t zx_status = zx_vmar_map(zx_vmar_root_self(), ZX_VM_PERM_READ | (write_enable ? ZX_VM_PERM_WRITE : 0),
+    zx_status_t zx_status = zx_vmar_map(zx_vmar_root_self(), ZX_VM_PERM_READ | ZX_VM_PERM_WRITE,
                                        0 /*vmar_offset*/, vmo_handle, 0 /*offset*/, bo->size, &zx_vaddr);
 
     zx_handle_close(vmo_handle);
@@ -358,7 +359,7 @@ static int bufmgr_bo_map(struct mos_linux_bo *mos_linux_bo, int write_enable)
 
     bo->virt = reinterpret_cast<void*>(zx_vaddr);
 
-    LOG_VERBOSE("mapped buffer %lu address %p", bo->id(), bo->virt);
+    LOG_VERBOSE("mapped buffer %lu address %p write_enable %d", bo->id(), bo->virt, write_enable);
     return 0;
 }
 
