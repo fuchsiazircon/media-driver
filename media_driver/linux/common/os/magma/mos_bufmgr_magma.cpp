@@ -51,13 +51,15 @@ class MagmaBo;
 
 class MagmaBufMgr : public mos_bufmgr {
 public:
-    MagmaBufMgr(magma_connection_t connection, uint32_t device_id);
+    MagmaBufMgr(magma_connection_t connection, uint32_t device_id, uint64_t extra_mapping_length);
     ~MagmaBufMgr();
 
     magma_connection_t connection() const { return connection_; }
     magma_handle_t notification_handle() const { return notification_handle_; }
 
     uint32_t device_id() const { return device_id_; }
+
+    uint64_t extra_mapping_length() const { return extra_mapping_length_; }
 
     bool Alloc(size_t size, uint8_t align_pow2, uint64_t* addr_out) {
         std::lock_guard<std::mutex> lock(allocator_mutex_);
@@ -78,6 +80,7 @@ private:
     magma_connection_t connection_ {};
     magma_handle_t notification_handle_{};
     uint32_t device_id_;
+    uint64_t extra_mapping_length_;
     std::mutex allocator_mutex_;
     std::unique_ptr<SimpleAllocator> allocator_ __attribute__((__guarded_by__(allocator_mutex_)));
     InflightList inflight_list_;
@@ -172,19 +175,23 @@ bool MagmaBo::MapGpu() {
     if (is_mapped_gpu_)
         return true;
 
-    if (!magma_bufmgr()->Alloc(size, __builtin_ctz(PAGE_SIZE_64K), &offset64)) {
-        LOG_VERBOSE("Alloc failed: size %lu", size);
-        return false;
+    {
+        assert(size % PAGE_SIZE == 0);
+        uint64_t mapping_size = size + static_cast<MagmaBufMgr*>(bufmgr)->extra_mapping_length();
+
+        if (!magma_bufmgr()->Alloc(mapping_size, __builtin_ctz(PAGE_SIZE_64K), &offset64)) {
+            LOG_VERBOSE("Alloc failed: mapping_size %lu", mapping_size);
+            return false;
+        }
     }
 
-    uint64_t page_count = size / page_size();
     constexpr uint64_t kFlags = MAGMA_MAP_FLAG_READ | MAGMA_MAP_FLAG_EXECUTE |
         MAGMA_MAP_FLAG_WRITE;
 
     LOG_VERBOSE("Map buffer %lu addr 0x%lx", id(), offset64);
 
     magma_status_t status = magma_map_buffer(magma_bufmgr()->connection(),
-        offset64, buffer(), /*page_offset=*/0, page_count * PAGE_SIZE, kFlags);
+        offset64, buffer(), /*page_offset=*/0, size, kFlags);
 
     if (status != MAGMA_STATUS_OK) {
         LOG_VERBOSE("magma_map_buffer failed: %d", status);
@@ -429,8 +436,8 @@ extern int bufmgr_bo_is_reusable(struct mos_linux_bo *bo);
 extern int bufmgr_get_pipe_from_crtc_id(struct mos_bufmgr *bufmgr, int crtc_id);
 extern int bufmgr_bo_references(struct mos_linux_bo *bo, struct mos_linux_bo *target_bo);
 
-MagmaBufMgr::MagmaBufMgr(magma_connection_t connection, uint32_t device_id) :
-    connection_(connection), device_id_(device_id) {
+MagmaBufMgr::MagmaBufMgr(magma_connection_t connection, uint32_t device_id, uint64_t extra_mapping_length) :
+    connection_(connection), device_id_(device_id), extra_mapping_length_(extra_mapping_length) {
 
     notification_handle_ = magma_get_notification_channel_handle(connection_);
 
@@ -532,6 +539,7 @@ struct mos_bufmgr* mos_bufmgr_gem_init(int fd, int /*batch_size*/)
     assert(unowned_device);
 
     uint32_t device_id;
+    uint64_t extra_mapping_length;
     {
         uint64_t val;
         magma_status_t status = magma_query(unowned_device, MAGMA_QUERY_DEVICE_ID, nullptr, &val);
@@ -540,6 +548,13 @@ struct mos_bufmgr* mos_bufmgr_gem_init(int fd, int /*batch_size*/)
             return nullptr;
         }
         device_id = static_cast<uint32_t>(val);
+
+        status = magma_query(unowned_device, kMagmaIntelGenQueryExtraMappingLength, nullptr, &val);
+        if (status != MAGMA_STATUS_OK) {
+            LOG_VERBOSE("magma_query failed: %d", status);
+            return nullptr;
+        }
+        extra_mapping_length = val;
     }
 
     magma_connection_t connection;
@@ -551,7 +566,7 @@ struct mos_bufmgr* mos_bufmgr_gem_init(int fd, int /*batch_size*/)
 
     LOG_VERBOSE("mos_bufmgr_gem_init connected to magma");
 
-    return new MagmaBufMgr(connection, device_id);
+    return new MagmaBufMgr(connection, device_id, extra_mapping_length);
 }
 
 struct mos_linux_context* mos_gem_context_create(struct mos_bufmgr *mos_bufmgr)
