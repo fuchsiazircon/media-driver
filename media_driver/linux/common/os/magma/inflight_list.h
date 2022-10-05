@@ -25,7 +25,7 @@
 #define INFLIGHT_LIST_H
 
 #include <assert.h>
-#include <magma.h>
+#include <magma/magma.h>
 #include <stdbool.h>
 #include <stdio.h>
 

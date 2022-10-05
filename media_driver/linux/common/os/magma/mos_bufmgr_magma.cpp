@@ -29,7 +29,7 @@
 #include "mos_bufmgr.h"
 #include "mos_bufmgr_priv.h"
 #include "simple_allocator.h"
-#include <magma.h>
+#include <magma/magma.h>
 #include <magma_intel_gen_defs.h>
 #include <magma_fd.h>
 #include <assert.h>

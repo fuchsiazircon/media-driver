@@ -51,6 +51,7 @@ meson --prefix=$OUT_DIR/install --cross-file $OUT_DIR/fuchsia.cross \
   $FUCHSIA_DIR/third_party/intel/libva $OUT_DIR/libva
 ninja -C $OUT_DIR/libva install
 
+rm -f $OUT_DIR/gmmlib/CMakeCache.txt
 #
 # Build gmmlib with cmake
 #
@@ -64,6 +65,7 @@ cmake -GNinja -S $FUCHSIA_DIR/third_party/intel/gmmlib -B $OUT_DIR/gmmlib -Wno-d
   -DFUCHSIA_SYSROOT=$SYSROOT_DIR
 ninja -C $OUT_DIR/gmmlib install
 
+rm -f $OUT_DIR/media-driver/CMakeCache.txt
 #
 # Build media-driver with cmake
 #

@@ -23,7 +23,7 @@
 #include "magma_fd.h"
 
 #include <i915_drm.h>
-#include <magma.h>
+#include <magma/magma.h>
 #include <magma_intel_gen_defs.h>
 
 #include <assert.h>
