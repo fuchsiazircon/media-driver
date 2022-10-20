@@ -215,6 +215,7 @@ for driver in driver_list:
 buildidtool = os.path.join(
     fuchsia_root, "prebuilt/tools/buildidtool/linux-x64/buildidtool")
 cipd_path = os.path.join(fuchsia_root, ".jiri_root/bin/cipd")
+jiri_path = os.path.join(fuchsia_root, ".jiri_root/bin/jiri")
 
 # See
 # https://fuchsia.dev/fuchsia-src/development/prebuilt_packages/publish_prebuilt_packages_to_cipd
@@ -288,8 +289,8 @@ def print_latest_package_info(
              version="%s"%s/>
 """ % (package_name, prebuilt_path, package_id, attrib_string))[1:-1])
     os.system(
-        "jiri edit -package='%s=%s' %s" %
-        (package_name, package_id, os.path.join(fuchsia_root, manifest_path)))
+        "%s edit -package='%s=%s' %s" %
+        (jiri_path, package_name, package_id, os.path.join(fuchsia_root, manifest_path)))
 
 
 for driver in driver_list:
