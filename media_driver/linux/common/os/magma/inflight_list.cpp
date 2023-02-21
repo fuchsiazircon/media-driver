@@ -54,7 +54,7 @@ static magma_status_t wait_notification_channel(magma_handle_t channel, int64_t 
 InflightList::InflightList()
 {
    wait_ = wait_notification_channel;
-   read_ = magma_read_notification_channel2;
+   read_ = magma_connection_read_notification_channel;
 }
 
 InflightList::~InflightList()

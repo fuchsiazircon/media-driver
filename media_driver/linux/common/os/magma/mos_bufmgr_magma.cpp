@@ -146,10 +146,8 @@ private:
     std::vector<magma_exec_resource> exec_resources_;
 };
 
-
-MagmaBo::MagmaBo(magma_buffer_t buffer, uint64_t size, MagmaBufMgr* bufmgr) :
-    buffer_(buffer), id_(magma_get_buffer_id(buffer)) {
-
+MagmaBo::MagmaBo(magma_buffer_t buffer, uint64_t size, MagmaBufMgr *bufmgr)
+    : buffer_(buffer), id_(magma_buffer_get_id(buffer)) {
     mos_linux_bo::size = size;
     assert(mos_linux_bo::size == size);
     mos_linux_bo::align = 0;
@@ -164,7 +162,7 @@ MagmaBo::MagmaBo(magma_buffer_t buffer, uint64_t size, MagmaBufMgr* bufmgr) :
 }
 
 MagmaBo::~MagmaBo() {
-    magma_release_buffer(magma_bufmgr()->connection(), buffer());
+    magma_connection_release_buffer(magma_bufmgr()->connection(), buffer());
 
     if (is_mapped_gpu_) {
         magma_bufmgr()->Free(offset64);
@@ -201,8 +199,9 @@ bool MagmaBo::MapGpu() {
 
     LOG_VERBOSE("Map buffer %lu addr 0x%lx", id(), offset64);
 
-    magma_status_t status = magma_map_buffer(magma_bufmgr()->connection(),
-        offset64, buffer(), /*page_offset=*/0, page_count * PAGE_SIZE, kFlags);
+    magma_status_t status =
+        magma_connection_map_buffer(magma_bufmgr()->connection(), offset64, buffer(),
+                                    /*page_offset=*/0, page_count * PAGE_SIZE, kFlags);
 
     if (status != MAGMA_STATUS_OK) {
         LOG_VERBOSE("magma_map_buffer failed: %d", status);
@@ -380,7 +379,7 @@ static int bufmgr_bo_map(struct mos_linux_bo *mos_linux_bo, int write_enable)
     zx_handle_t vmo_handle;
     {
         magma_handle_t handle;
-        magma_status_t status = magma_get_buffer_handle2(bo->buffer(), &handle);
+        magma_status_t status = magma_buffer_get_handle(bo->buffer(), &handle);
         if (status != MAGMA_STATUS_OK) {
           LOG_VERBOSE("magma_get_buffer_handle failed: status %d", status);
           return -1;
@@ -501,8 +500,7 @@ extern int bufmgr_bo_references(struct mos_linux_bo *bo, struct mos_linux_bo *ta
 
 MagmaBufMgr::MagmaBufMgr(magma_connection_t connection, uint32_t device_id) :
     connection_(connection), device_id_(device_id) {
-
-    notification_handle_ = magma_get_notification_channel_handle(connection_);
+    notification_handle_ = magma_connection_get_notification_channel_handle(connection_);
 
     mos_bufmgr::bo_alloc = bufmgr_bo_alloc;
     mos_bufmgr::bo_alloc_for_render = bufmgr_bo_alloc_for_render;
@@ -548,7 +546,7 @@ MagmaBufMgr::MagmaBufMgr(magma_connection_t connection, uint32_t device_id) :
 
 MagmaBufMgr::~MagmaBufMgr() {
     if (connection_) {
-        magma_release_connection(connection_);
+        magma_connection_release(connection_);
     }
 }
 
@@ -556,13 +554,14 @@ MagmaBo* MagmaBufMgr::CreateBo(const char *name, unsigned long size)
 {
     magma_buffer_t buffer;
     uint64_t size_actual;
-    magma_status_t status = magma_create_buffer(connection(), size, &size_actual, &buffer);
+    magma_status_t status =
+        magma_connection_create_buffer(connection(), size, &size_actual, &buffer);
     if (status != MAGMA_STATUS_OK) {
         LOG_VERBOSE("magma_create_buffer failed: %d", status);
         return nullptr;
     }
 
-    magma_buffer_set_name(connection(), buffer, name);
+    magma_buffer_set_name(buffer, name);
 
     auto bo = new MagmaBo(buffer, size_actual, this);
 
@@ -577,13 +576,13 @@ MagmaBo* MagmaBufMgr::CreateBo(const char *name, unsigned long size)
 MagmaBo* MagmaBufMgr::ImportBo(int handle, unsigned long size)
 {
     magma_buffer_t buffer;
-    magma_status_t status = magma_import(connection(), handle, &buffer);
+    magma_status_t status = magma_connection_import_buffer(connection(), handle, &buffer);
     if (status != MAGMA_STATUS_OK) {
         LOG_VERBOSE("magma_import failed: %d", status);
         return nullptr;
     }
 
-    auto bo = new MagmaBo(buffer, magma_get_buffer_size(buffer), this);
+    auto bo = new MagmaBo(buffer, magma_buffer_get_size(buffer), this);
 
     if (!bo->MapGpu()) {
         bo->RemoveRef();
@@ -604,7 +603,8 @@ struct mos_bufmgr* mos_bufmgr_gem_init(int fd, int /*batch_size*/)
     uint32_t device_id;
     {
         uint64_t val;
-        magma_status_t status = magma_query(unowned_device, MAGMA_QUERY_DEVICE_ID, nullptr, &val);
+        magma_status_t status =
+            magma_device_query(unowned_device, MAGMA_QUERY_DEVICE_ID, nullptr, &val);
         if (status != MAGMA_STATUS_OK) {
             LOG_VERBOSE("magma_query failed: %d", status);
             return nullptr;
@@ -613,7 +613,7 @@ struct mos_bufmgr* mos_bufmgr_gem_init(int fd, int /*batch_size*/)
     }
 
     magma_connection_t connection;
-    magma_status_t status = magma_create_connection2(unowned_device, &connection);
+    magma_status_t status = magma_device_create_connection(unowned_device, &connection);
     if (status != MAGMA_STATUS_OK) {
         LOG_VERBOSE("magma_create_connection2 failed: %d", status);
         return nullptr;
@@ -629,7 +629,7 @@ struct mos_linux_context* mos_gem_context_create(struct mos_bufmgr *mos_bufmgr)
     auto bufmgr = static_cast<MagmaBufMgr*>(mos_bufmgr);
 
     uint32_t context_id;
-    magma_status_t status = magma_create_context(bufmgr->connection(), &context_id);
+    magma_status_t status = magma_connection_create_context(bufmgr->connection(), &context_id);
     if (status != MAGMA_STATUS_OK) {
         LOG_VERBOSE("magma_create_context failed: %d", status);
         return nullptr;
@@ -685,7 +685,7 @@ void mos_gem_context_destroy(struct mos_linux_context *mos_context)
 
     auto bufmgr = static_cast<MagmaBufMgr*>(context->bufmgr);
 
-    magma_release_context(bufmgr->connection(), context->ctx_id);
+    magma_connection_release_context(bufmgr->connection(), context->ctx_id);
 
     delete context;
 }
@@ -868,11 +868,10 @@ int mos_gem_bo_context_exec2(struct mos_linux_bo *mos_linux_bo, int used, struct
                              bufmgr->connection(), resources.data(),
                              resources.size());
 
+   magma_status_t status = magma_connection_execute_command(bo->magma_bufmgr()->connection(),
+                                                            context->ctx_id, &descriptor);
 
-    magma_status_t status = magma_execute_command(bo->magma_bufmgr()->connection(),
-        context->ctx_id, &descriptor);
-
-    if (status != MAGMA_STATUS_OK) {
+   if (status != MAGMA_STATUS_OK) {
         LOG_VERBOSE("magma_execute_command failed: %d", status);
         return -1;
     }
@@ -890,7 +889,8 @@ int mos_bo_gem_export_to_prime(struct mos_linux_bo *mos_linux_bo, int *prime_fd)
     auto bo = static_cast<MagmaBo*>(mos_linux_bo);
 
     magma_handle_t handle;
-    magma_status_t status = magma_export(bo->magma_bufmgr()->connection(), bo->buffer(), &handle);
+    magma_status_t status =
+        magma_connection_export_buffer(bo->magma_bufmgr()->connection(), bo->buffer(), &handle);
     if (status != MAGMA_STATUS_OK) {
         LOG_VERBOSE("magma_export failed: %d", status);
         return -1;

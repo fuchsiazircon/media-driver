@@ -94,7 +94,7 @@ bool query_magma_fd(int fd, int32_t param, uint32_t* value_out) {
       return true;
 
     case I915_PARAM_CHIPSET_ID:
-      status = magma_query(device, MAGMA_QUERY_DEVICE_ID, nullptr, &val64);
+      status = magma_device_query(device, MAGMA_QUERY_DEVICE_ID, nullptr, &val64);
       if (status != MAGMA_STATUS_OK)
         return false;
       *value_out = static_cast<uint32_t>(val64);
@@ -102,7 +102,7 @@ bool query_magma_fd(int fd, int32_t param, uint32_t* value_out) {
 
     case I915_PARAM_EU_TOTAL:
     case I915_PARAM_SUBSLICE_TOTAL:
-      status = magma_query(device, kMagmaIntelGenQuerySubsliceAndEuTotal, nullptr, &val64);
+      status = magma_device_query(device, kMagmaIntelGenQuerySubsliceAndEuTotal, nullptr, &val64);
       if (status != MAGMA_STATUS_OK)
         return false;
       *value_out = (param == I915_PARAM_EU_TOTAL) ? static_cast<uint32_t>(val64) : val64 >> 32;
