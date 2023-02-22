@@ -893,8 +893,7 @@ int mos_bo_gem_export_to_prime(struct mos_linux_bo *mos_linux_bo, int *prime_fd)
     auto bo = static_cast<MagmaBo*>(mos_linux_bo);
 
     magma_handle_t handle;
-    magma_status_t status =
-        magma_connection_export_buffer(bo->magma_bufmgr()->connection(), bo->buffer(), &handle);
+    magma_status_t status = magma_buffer_export(bo->buffer(), &handle);
     if (status != MAGMA_STATUS_OK) {
         LOG_VERBOSE("magma_export failed: %d", status);
         return -1;
