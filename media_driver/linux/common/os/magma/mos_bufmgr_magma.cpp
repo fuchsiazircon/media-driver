@@ -556,9 +556,9 @@ MagmaBo* MagmaBufMgr::CreateBo(const char *name, unsigned long size)
     uint64_t size_actual;
     magma_buffer_id_t buffer_id;
     magma_status_t status =
-        magma_connection_create_buffer2(connection(), size, &size_actual, &buffer, &buffer_id);
+        magma_connection_create_buffer(connection(), size, &size_actual, &buffer, &buffer_id);
     if (status != MAGMA_STATUS_OK) {
-        LOG_VERBOSE("magma_create_buffer failed: %d", status);
+        LOG_VERBOSE("magma_connection_create_buffer failed: %d", status);
         return nullptr;
     }
 
@@ -580,9 +580,9 @@ MagmaBo* MagmaBufMgr::ImportBo(int handle, unsigned long size)
     size_t imported_size;
     magma_buffer_id_t id;
     magma_status_t status =
-        magma_connection_import_buffer2(connection(), handle, &imported_size, &buffer, &id);
+        magma_connection_import_buffer(connection(), handle, &imported_size, &buffer, &id);
     if (status != MAGMA_STATUS_OK) {
-        LOG_VERBOSE("magma_import failed: %d", status);
+        LOG_VERBOSE("magma_connection_import_buffer failed: %d", status);
         return nullptr;
     }
 
