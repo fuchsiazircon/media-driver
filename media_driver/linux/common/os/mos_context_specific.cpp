@@ -65,6 +65,7 @@ OsContextSpecific::~OsContextSpecific()
 }
 
 #ifndef ANDROID
+#if !defined(__Fuchsia__)
 MOS_STATUS OsContextSpecific::LockSemaphore(int32_t semid)
 {
     struct sembuf op[2];
@@ -365,6 +366,7 @@ void OsContextSpecific::DestroySSEUIPC()
     }
 }
 
+#endif
 void OsContextSpecific::SetSliceCount(uint32_t *pSliceCount)
 {
     if (pSliceCount == nullptr)
@@ -504,7 +506,8 @@ MOS_STATUS OsContextSpecific::Init(PMOS_CONTEXT pOsDriverContext)
         m_isAtomSOC = IS_ATOMSOC(iDeviceId);
     
     #ifndef ANDROID
-    
+#if !defined(__Fuchsia__)
+
         if ((m_gtSystemInfo.VDBoxInfo.IsValid) && (m_gtSystemInfo.VDBoxInfo.NumberOfVDBoxEnabled > 1))
         {
             m_kmdHasVCS2 = true;
@@ -530,7 +533,8 @@ MOS_STATUS OsContextSpecific::Init(PMOS_CONTEXT pOsDriverContext)
             MOS_OS_ASSERTMESSAGE("Fatal error - Failed to create shared memory for SSEU configuration.");
             return eStatus;
         }
-    #endif
+#endif
+#endif
     
         m_transcryptedKernels       = nullptr;
         m_transcryptedKernelsSize   = 0;
@@ -596,12 +600,14 @@ void OsContextSpecific::Destroy()
         }
     
      #ifndef ANDROID
+#if !defined(__Fuchsia__)
         if (m_kmdHasVCS2)
         {
             DestroyIPC();
         }
         DestroySSEUIPC();
-     #endif
+#endif
+#endif
         m_skuTable.reset();
         m_waTable.reset();
         MOS_TraceEventExt(EVENT_GPU_CONTEXT_DESTROY, EVENT_TYPE_START,

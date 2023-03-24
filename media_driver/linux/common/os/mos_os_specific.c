@@ -541,6 +541,7 @@ int32_t Linux_Refresh(MOS_CONTEXT *pOsContext)
 #define MOS_LINUX_SHM_INVALID (void *)-1
 #define MOS_LINUX_SEM_MAX_TRIES 10
 
+#if !defined(__Fuchsia__)
 static MOS_STATUS DetachDestroyShm(int32_t shmid, void  *pShm)
 {
     struct shmid_ds buf;
@@ -694,6 +695,7 @@ static int16_t ShmAttachedNumber(int32_t shmid)
 
     return buf.shm_nattch;
 }
+#endif
 
 static MOS_STATUS LockSemaphore(int32_t semid)
 {
@@ -738,6 +740,7 @@ static MOS_STATUS UnLockSemaphore(int32_t semid)
     return MOS_STATUS_SUCCESS;
 }
 
+#if !defined(__Fuchsia__)
 void DestroyIPC(PMOS_CONTEXT pOsContext)
 {
     if (MOS_LINUX_IPC_INVALID_ID != pOsContext->semid)
@@ -797,6 +800,7 @@ MOS_STATUS CreateIPC(PMOS_CONTEXT pOsContext)
 finish:
     return eStatus;
 }
+#endif
 #endif
 
 GpuContextSpecific* Linux_GetGpuContext(PMOS_INTERFACE pOsInterface, uint32_t gpuContextHandle)
@@ -1126,11 +1130,13 @@ void Linux_Destroy(
     }
 
  #ifndef ANDROID
+#if !defined(__Fuchsia__)
     if (pOsContext->bKMDHasVCS2)
     {
         DestroyIPC(pOsContext);
     }
- #endif
+#endif
+#endif
 
     if (!modularizedGpuCtxEnabled)
     {
@@ -1492,11 +1498,13 @@ MOS_STATUS Linux_InitContext(
             pContext->bKMDHasVCS2 = false;
         }
     }
+#if !defined(__Fuchsia__)
     if (pContext->bKMDHasVCS2)
     {
         eStatus = CreateIPC(pContext);
         MOS_CHK_STATUS_SAFE(eStatus);
     }
+#endif
 #endif
 
     pContext->pTranscryptedKernels      = nullptr;
