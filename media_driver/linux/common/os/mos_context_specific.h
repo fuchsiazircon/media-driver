@@ -191,7 +191,7 @@ public:
     bool UseSwSwizzling() { return m_useSwSwizzling; }
     bool GetTileYFlag() { return m_tileYFlag; }
 
-#ifndef ANDROID
+#if !defined(ANDROID) && !defined(__Fuchsia__)
 
     //!
     //! \brief  Set slice count to shared memory and KMD

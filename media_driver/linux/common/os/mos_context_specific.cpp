@@ -32,7 +32,7 @@
 #include "hwinfo_linux.h"
 #include <stdlib.h>
 
-#ifndef ANDROID
+#if !defined(ANDROID) && !defined(__Fuchsia__)
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include <sys/sem.h>
@@ -64,7 +64,7 @@ OsContextSpecific::~OsContextSpecific()
     MOS_OS_FUNCTION_ENTER;
 }
 
-#ifndef ANDROID
+#if !defined(ANDROID) && !defined(__Fuchsia__)
 MOS_STATUS OsContextSpecific::LockSemaphore(int32_t semid)
 {
     struct sembuf op[2];
@@ -503,7 +503,7 @@ MOS_STATUS OsContextSpecific::Init(PMOS_CONTEXT pOsDriverContext)
 
         m_isAtomSOC = IS_ATOMSOC(iDeviceId);
     
-    #ifndef ANDROID
+    #if !defined(ANDROID) && !defined(__Fuchsia__)
     
         if ((m_gtSystemInfo.VDBoxInfo.IsValid) && (m_gtSystemInfo.VDBoxInfo.NumberOfVDBoxEnabled > 1))
         {
@@ -595,7 +595,7 @@ void OsContextSpecific::Destroy()
             }
         }
     
-     #ifndef ANDROID
+     #if !defined(ANDROID) && !defined(__Fuchsia__)
         if (m_kmdHasVCS2)
         {
             DestroyIPC();

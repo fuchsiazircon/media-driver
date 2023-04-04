@@ -50,7 +50,7 @@
 #endif // MOS_MEDIASOLO_SUPPORTED
 #include "mos_solo_generic.h"
 
-#ifndef ANDROID
+#if !defined(ANDROID) && !defined(__Fuchsia__)
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include <sys/sem.h>
@@ -535,7 +535,7 @@ int32_t Linux_Refresh(MOS_CONTEXT *pOsContext)
     return true;
 }
 
-#ifndef ANDROID
+#if !defined(ANDROID) && !defined(__Fuchsia__)
 
 #define MOS_LINUX_IPC_INVALID_ID -1
 #define MOS_LINUX_SHM_INVALID (void *)-1
@@ -1125,7 +1125,7 @@ void Linux_Destroy(
         return;
     }
 
- #ifndef ANDROID
+#if !defined(ANDROID) && !defined(__Fuchsia__)
     if (pOsContext->bKMDHasVCS2)
     {
         DestroyIPC(pOsContext);
@@ -1492,11 +1492,13 @@ MOS_STATUS Linux_InitContext(
             pContext->bKMDHasVCS2 = false;
         }
     }
+#if !defined(ANDROID) && !defined(__Fuchsia__)
     if (pContext->bKMDHasVCS2)
     {
         eStatus = CreateIPC(pContext);
         MOS_CHK_STATUS_SAFE(eStatus);
     }
+#endif
 #endif
 
     pContext->pTranscryptedKernels      = nullptr;
@@ -6718,7 +6720,7 @@ finish:
 
 }
 
-#ifdef ANDROID
+#if defined(ANDROID) || defined(__Fuchsia__)
 //!
 //! \brief    Create GPU node association.
 //! \details  Create GPU node association.
