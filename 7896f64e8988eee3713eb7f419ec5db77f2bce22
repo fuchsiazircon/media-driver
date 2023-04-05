@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "a52d9635_adde31d9",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 18051
+      },
+      "writtenOn": "2023-04-05T18:30:24Z",
+      "side": 1,
+      "message": "Sorry, I already wrote patches to fix these repos (https://fuchsia-review.googlesource.com/c/third_party/github.com/intel/media-driver/+/824514 and https://fuchsia-review.googlesource.com/c/third_party/github.com/intel/libva/+/825176 ) but they were held up in review. I just submitted them.",
+      "revId": "7896f64e8988eee3713eb7f419ec5db77f2bce22",
+      "serverId": "ccdefb6c-23ea-33ff-848c-339fc6ca2269"
+    }
+  ]
+}
