@@ -218,6 +218,7 @@ public:
 
 private:
 #ifndef ANDROID
+#if !defined(__Fuchsia__)
     //!
     //! \brief  connect and create share memory for driver secure IPC
     //! \param  [in] key
@@ -304,6 +305,7 @@ private:
     //! \brief  destroy the SSEU IPC instance
     //!
     void DestroySSEUIPC();
+#endif
 #endif // #ifndef ANDROID
 
     //!
