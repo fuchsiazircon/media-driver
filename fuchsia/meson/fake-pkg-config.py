@@ -27,6 +27,7 @@ if __name__ == '__main__':
             elif optlist[0][0] == "--cflags":
                 print(
                     f"-I{fuchsia_dir}/sdk/lib/magma_client/include "
+                    f"-I{fuchsia_dir}/sdk/lib/magma_common/include "
                 )
             elif optlist[0][0] == "--libs":
                 print(
