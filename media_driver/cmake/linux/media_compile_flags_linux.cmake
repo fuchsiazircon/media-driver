@@ -101,6 +101,7 @@ if(USE_MAGMA)
     )
     include_directories(
         "$ENV{FUCHSIA_DIR}/sdk/lib/magma_client/include"
+        "$ENV{FUCHSIA_DIR}/sdk/lib/magma_common/include"
         "$ENV{FUCHSIA_DIR}/src/graphics/drivers/msd-intel-gen/include"
     )
     link_libraries(

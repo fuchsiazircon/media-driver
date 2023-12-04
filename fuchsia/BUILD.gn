@@ -41,7 +41,7 @@ group("va-magma") {
   public_configs = [ ":va-magma-config" ]
   public_deps = [
     ":libva-magma-resource",
-    "//src/graphics/lib/magma/include:magma",
+    "//sdk/lib/magma_client:magma_headers",
   ]
 }
 
