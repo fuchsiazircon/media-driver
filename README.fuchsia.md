@@ -22,7 +22,7 @@ The codec runner is used by Fuchsia applications to decode/encode video.
 
 Add to fx set:
 
---with //third_party/intel/media-driver/fuchsia:codec_runner_intel_gen
+--with //third_party/intel/media-driver/fuchsia:codec_runner_intel_gen_archive
 
 A GN action wraps fuchsia/build.sh, an out-of-tree build process based on the native build systems (meson and cmake).
 The out of tree build emits shared libraries which currently are imported into the GN build.
